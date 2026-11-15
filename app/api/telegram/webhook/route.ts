@@ -19,6 +19,7 @@ import {
   answerCallbackQuery,
   sendPlaceholder,
   isAllowedTelegramChat,
+  escapeHtml,
   OUT_OF_STOCK_BUTTON_LABEL,
   STOCK_MONEY_BUTTON_LABEL,
   LOW_MARGIN_PRODUCTS_BUTTON_LABEL,
@@ -43,6 +44,8 @@ import {
   parsePageCallback,
   type Page,
 } from "@/lib/alertMessages";
+import { safeEqual } from "@/lib/auth";
+import { handleReceiptPhoto, handleClarifyingReply, confirmDraft, cancelDraft, getActiveDraft } from "@/lib/expenseFlow";
 
 export const dynamic = "force-dynamic";
 // The debtor lists page through MoySklad reports that are slow on this account;
@@ -53,6 +56,8 @@ interface TelegramUpdate {
   message?: {
     chat: { id: number };
     text?: string;
+    caption?: string;
+    photo?: { file_id: string }[];
     from?: { first_name?: string; last_name?: string; username?: string };
   };
   callback_query?: {
@@ -64,8 +69,8 @@ interface TelegramUpdate {
 
 function authorized(req: NextRequest): boolean {
   const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
-  if (!secret) return false;
-  return req.headers.get("x-telegram-bot-api-secret-token") === secret;
+  if (!secret || secret.length < 16) return false;
+  return safeEqual(req.headers.get("x-telegram-bot-api-secret-token") ?? "", secret);
 }
 
 const STOCK_BUCKETS: StockValueBucket[] = ["fast", "normal", "slow", "dead"];
@@ -139,6 +144,46 @@ async function handleMessage(chatId: number, text: string) {
   }
 }
 
+const KNOWN_COMMANDS = new Set([
+  "/start",
+  OUT_OF_STOCK_BUTTON_LABEL,
+  STOCK_MONEY_BUTTON_LABEL,
+  LOW_MARGIN_PRODUCTS_BUTTON_LABEL,
+  CRM_BUTTON_LABEL,
+  PRODUCT_ANALYSIS_BUTTON_LABEL,
+  PURCHASE_PLAN_BUTTON_LABEL,
+]);
+
+/**
+ * If this chat has an expense draft waiting on a clarifying answer (and the text
+ * isn't one of the bot's own menu buttons/commands), treats it as that answer and
+ * returns true so the caller skips the normal button-text handling.
+ */
+async function handleAsClarifyingReply(chatId: number, text: string): Promise<boolean> {
+  if (KNOWN_COMMANDS.has(text)) return false;
+  const draft = await getActiveDraft(String(chatId));
+  if (!draft || draft.status !== "collecting") return false;
+  await handleClarifyingReply(draft, text);
+  return true;
+}
+
+/**
+ * Runs an expense-flow step and, on failure (Gemini/MoySklad/Supabase down or
+ * misconfigured), tells the sender directly instead of silently vanishing —
+ * they're actively waiting for a reply to the receipt/answer they just sent.
+ */
+async function reportExpenseFlowErrors<T>(chatId: number, fn: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await fn();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await sendTelegramMessage(`⚠️ Xatolik yuz berdi:\n<code>${escapeHtml(message.slice(0, 400))}</code>`, {
+      chatId: String(chatId),
+    }).catch(() => undefined);
+    return undefined;
+  }
+}
+
 async function fetchPage(kind: string, param: string, offset: number): Promise<Page | null> {
   if (kind === "restock") {
     return buildRestockPage(await getRestockAlerts(), offset);
@@ -173,6 +218,15 @@ async function fetchPage(kind: string, param: string, offset: number): Promise<P
 
 async function handleCallbackQuery(callbackQueryId: string, chatId: number, messageId: number, data: string) {
   await answerCallbackQuery(callbackQueryId);
+
+  const expenseMatch = /^(expc|expx):(.+)$/.exec(data);
+  if (expenseMatch) {
+    const [, action, draftId] = expenseMatch;
+    if (action === "expc") await confirmDraft(draftId, String(chatId), messageId);
+    else await cancelDraft(draftId, String(chatId), messageId);
+    return;
+  }
+
   const parsed = parsePageCallback(data);
   if (!parsed) return;
   // Explicit "please wait" edit — Telegram's own button spinner clears after a
@@ -192,8 +246,22 @@ export async function POST(req: NextRequest) {
   const update = (await req.json().catch(() => null)) as TelegramUpdate | null;
 
   try {
-    if (update?.message?.text && update.message.chat.id !== undefined && isAllowedTelegramChat(update.message.chat.id)) {
-      await handleMessage(update.message.chat.id, update.message.text);
+    const msg = update?.message;
+    const photo = msg?.photo;
+    const bestPhoto = photo && photo.length > 0 ? photo[photo.length - 1] : undefined;
+
+    if (bestPhoto && msg && isAllowedTelegramChat(msg.chat.id)) {
+      // A receipt photo (optionally captioned "rasxod, shu kartadan, shuncha, shu odamga ...") —
+      // starts (or restarts) an expense draft instead of any of the report buttons below.
+      // Reports failures into the chat (instead of just the swallow-all catch below) since
+      // the sender is actively waiting on a reply to what they just sent.
+      await reportExpenseFlowErrors(msg.chat.id, () => handleReceiptPhoto(msg.chat.id, msg.caption ?? "", bestPhoto.file_id));
+    } else if (
+      msg?.text &&
+      isAllowedTelegramChat(msg.chat.id) &&
+      !(await reportExpenseFlowErrors(msg.chat.id, () => handleAsClarifyingReply(msg.chat.id, msg.text!)))
+    ) {
+      await handleMessage(msg.chat.id, msg.text);
     } else if (update?.message?.text === "/start" && update.message.chat.id !== undefined) {
       // Not on the allowed list yet: hand back the chat id (harmless — no business
       // data) so the owner can add it to TELEGRAM_CHAT_IDS without digging through logs.

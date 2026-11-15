@@ -92,3 +92,13 @@ export function lastMonths(count: number): { label: string; start: string; end: 
   }
   return result;
 }
+
+/**
+ * Accepts only a real "YYYY-MM-DD" date from the URL; anything else falls back.
+ * The value ends up inside MoySklad API filters, so free text must never get through.
+ */
+export function ymdParam(raw: string | string[] | undefined, fallback: string): string {
+  if (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return fallback;
+  const d = new Date(`${raw}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== raw ? fallback : raw;
+}

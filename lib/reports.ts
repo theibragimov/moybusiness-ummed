@@ -478,6 +478,26 @@ function getStockSnapshot(): Promise<StockSnapshotRow[]> {
   );
 }
 
+// `report/stock/all` leaves out products sitting at exactly zero unless asked with
+// quantityMode=all — which is precisely what out-of-stock and reorder checks need.
+const INCLUDE_ZERO_STOCK = { filter: "quantityMode=all" };
+
+function fetchFullStock(): Promise<StockSnapshotRow[]> {
+  return fetchAllRows<StockSnapshotRow>("report/stock/all", INCLUDE_ZERO_STOCK, 10000)
+    .then((rows) => rows.map((r) => ({ name: r.name, stock: r.stock, inTransit: r.inTransit, price: r.price })))
+    .catch(() => [] as StockSnapshotRow[]);
+}
+
+/**
+ * Like `getStockSnapshot`, but including zero-stock products — for the out-of-stock
+ * and what-to-buy lists. Kept separate so analytics/warehouse views don't suddenly
+ * fill up with long-gone catalog items. Trimmed to the fields used, to stay well
+ * inside the data cache's per-entry size limit.
+ */
+function getFullStockSnapshot(): Promise<StockSnapshotRow[]> {
+  return cached("stock-snapshot-full", fetchFullStock);
+}
+
 async function getAnalyticsDataImpl(from: string, to: string): Promise<AnalyticsData> {
   const sixMonthsAgo = lastMonths(6)[0].start;
   const today = todayYmd();
@@ -1681,7 +1701,7 @@ export async function getRestockAlerts(): Promise<RestockAlertRow[]> {
   const today = todayYmd();
   const from15 = daysAgoYmd(14);
   const [stockRows, rows15] = await Promise.all([
-    getStockSnapshot(),
+    getFullStockSnapshot(),
     fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
       momentFrom: momentFrom(from15),
       momentTo: momentTo(today),
@@ -1730,7 +1750,7 @@ export async function getOutOfStockRecentSellers(): Promise<OutOfStockRecentSell
   const prevTo = daysAgoYmd(OUT_OF_STOCK_LOOKBACK_DAYS);
   const prevFrom = daysAgoYmd(OUT_OF_STOCK_LOOKBACK_DAYS * 2 - 1);
   const [stockRows, rows30, rowsPrev30] = await Promise.all([
-    getStockSnapshot(),
+    getFullStockSnapshot(),
     fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
       momentFrom: momentFrom(from30),
       momentTo: momentTo(today),
@@ -1783,7 +1803,7 @@ export interface YesterdaySoldOutOfStockRow {
 export async function getYesterdaySoldNowOutOfStock(): Promise<YesterdaySoldOutOfStockRow[]> {
   const yesterday = daysAgoYmd(1);
   const [stockRows, rowsYesterday] = await Promise.all([
-    getStockSnapshot(),
+    getFullStockSnapshot(),
     fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
       momentFrom: momentFrom(yesterday),
       momentTo: momentTo(yesterday),
@@ -1990,7 +2010,7 @@ export interface PurchasePlanRow {
 export async function getPurchasePlan(): Promise<PurchasePlanRow[]> {
   const today = todayYmd();
   const [stockRows, salesRows] = await Promise.all([
-    getStockSnapshot(),
+    getFullStockSnapshot(),
     fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
       momentFrom: momentFrom(daysAgoYmd(PURCHASE_PLAN_DAYS - 1)),
       momentTo: momentTo(today),
@@ -2189,9 +2209,7 @@ export async function getJustSoldOutProducts(): Promise<JustSoldOutRow[]> {
 
   // Bypasses the shared 15-minute stock cache: the whole point of this check is
   // "is it at zero right now", so a stale cached snapshot would defeat it.
-  const stockRows = await fetchAllRows<StockSnapshotRow>("report/stock/all", {}, 5000).catch(
-    () => [] as StockSnapshotRow[]
-  );
+  const stockRows = await fetchFullStock();
   return stockRows
     .filter((r) => soldNames.has(r.name) && r.stock <= 0)
     .map((r) => ({ name: r.name, stock: r.stock }));

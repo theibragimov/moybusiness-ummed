@@ -1,5 +1,5 @@
 import "server-only";
-import { unstable_cache, revalidateTag } from "next/cache";
+import { unstable_cache, updateTag } from "next/cache";
 
 // MoySklad-backed report data is cached via Next's persistent Data Cache
 // (not a plain in-process Map) so it survives cold serverless invocations —
@@ -25,5 +25,5 @@ export function cached<T>(
 }
 
 export function bumpCacheEpoch() {
-  revalidateTag(CACHE_TAG);
+  updateTag(CACHE_TAG); // server actions only — expires the entries immediately
 }

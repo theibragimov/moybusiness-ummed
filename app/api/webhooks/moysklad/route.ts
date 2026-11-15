@@ -9,14 +9,16 @@ import { sendTelegramMessage, escapeHtml } from "@/lib/telegram";
 import { formatLowMarginMessage, buildOosPage } from "@/lib/alertMessages";
 import { formatNumber } from "@/lib/format";
 import { todayYmd } from "@/lib/tashkent";
+import { safeEqual } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 function authorized(req: NextRequest): boolean {
   const secret = process.env.MOYSKLAD_WEBHOOK_SECRET;
-  if (!secret) return false;
-  return req.nextUrl.searchParams.get("secret") === secret;
+  if (!secret || secret.length < 16) return false;
+  // MoySklad webhooks can't send custom headers, so the secret has to ride in the URL.
+  return safeEqual(req.nextUrl.searchParams.get("secret") ?? "", secret);
 }
 
 // Best-effort de-dup: at most one out-of-stock digest per day, not one per
@@ -81,7 +83,7 @@ export async function POST(req: NextRequest) {
       justSoldOut: newlyOut.length,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("[webhooks/moysklad]", err);
+    return NextResponse.json({ error: "internal error" }, { status: 500 });
   }
 }

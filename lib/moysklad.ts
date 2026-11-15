@@ -73,6 +73,60 @@ async function request<T>(path: string, params: Record<string, string | number |
   });
 }
 
+async function writeRequest<T>(path: string, init: RequestInit): Promise<T> {
+  const href = `${BASE}/${path}`;
+  return enqueue(async () => {
+    let attempt = 0;
+    for (;;) {
+      const res = await fetch(href, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${token()}`,
+          Accept: "application/json;charset=utf-8",
+          ...(init.headers ?? {}),
+        },
+        cache: "no-store",
+      });
+      if (res.status === 429 && attempt < 4) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, 400 * attempt));
+        continue;
+      }
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new MoySkladError(res.status, `MoySklad ${res.status}: ${body.slice(0, 500)}`);
+      }
+      if (res.status === 204) return undefined as T;
+      return res.json() as Promise<T>;
+    }
+  });
+}
+
+/** POST a JSON body to a MoySklad entity endpoint (creates/updates a document). */
+export function msPostJson<T>(path: string, body: unknown): Promise<T> {
+  return writeRequest<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+/** PUT a JSON body to a MoySklad entity endpoint (updates an existing document). */
+export function msPutJson<T>(path: string, body: unknown): Promise<T> {
+  return writeRequest<T>(path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+/** Uploads a file as an attachment on an existing document (POST .../files, multipart/form-data). */
+export function msPostFile<T>(path: string, filename: string, bytes: Buffer, mime: string): Promise<T> {
+  const form = new FormData();
+  form.append("file", new Blob([new Uint8Array(bytes)], { type: mime }), filename);
+  return writeRequest<T>(path, { method: "POST", body: form });
+}
+
 export interface MsListResponse<T> {
   meta: { size: number; limit: number; offset: number };
   rows: T[];

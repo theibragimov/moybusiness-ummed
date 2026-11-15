@@ -11,3 +11,7 @@ node_modules/
 .env*
 .next/
 data/
+
+# Business data exports — never commit
+*.xlsx
+*.csv

@@ -16,8 +16,10 @@ import {
   getCustomerAbc,
 } from "@/lib/reports";
 import { todayYmd, monthStartYmd, monthEndYmd } from "@/lib/tashkent";
+import { requireUser } from "@/lib/session";
 
 export async function refreshAllData() {
+  await requireUser();
   bumpCacheEpoch();
   revalidatePath("/", "layout");
 }
@@ -29,6 +31,7 @@ export async function refreshAllData() {
  * instead of racing the user's own navigation.
  */
 export async function warmAllData() {
+  await requireUser();
   const today = todayYmd();
   const from = monthStartYmd();
   const to = monthEndYmd();
@@ -46,6 +49,8 @@ export async function warmAllData() {
 }
 
 export async function searchProductsAction(query: string) {
+  await requireUser();
+  query = String(query ?? "").slice(0, 100);
   return searchProducts(query);
 }
 
@@ -54,5 +59,9 @@ export async function getProductForecastAction(
   historyMonths: number,
   forecastMonths: number
 ) {
+  await requireUser();
+  if (typeof productId !== "string" || !/^[0-9a-f-]{36}$/i.test(productId)) throw new Error("invalid product");
+  historyMonths = Math.min(Math.max(Math.trunc(Number(historyMonths)) || 1, 1), 36);
+  forecastMonths = Math.min(Math.max(Math.trunc(Number(forecastMonths)) || 1, 1), 24);
   return getProductForecast(productId, historyMonths, forecastMonths);
 }

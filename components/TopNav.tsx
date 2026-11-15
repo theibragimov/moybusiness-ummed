@@ -4,6 +4,8 @@ import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { LayoutGrid, BarChart3, Wallet, Users, Building2, Boxes } from "lucide-react";
+import { UserMenu } from "@/components/UserMenu";
+import type { CurrentUser } from "@/lib/session";
 import { useLanguage } from "@/lib/i18n/context";
 import { LanguageSwitch } from "@/components/LanguageSwitch";
 import { RefreshButton } from "@/components/RefreshButton";
@@ -17,7 +19,7 @@ const NAV_ITEMS = [
   { href: "/company", key: "company" as const, icon: Building2 },
 ];
 
-export function TopNav() {
+export function TopNav({ user }: { user: CurrentUser }) {
   const pathname = usePathname();
   const { t } = useLanguage();
 
@@ -54,9 +56,7 @@ export function TopNav() {
       <div className="order-2 ml-auto flex items-center gap-2 sm:order-3 sm:ml-0">
         <RefreshButton />
         <LanguageSwitch />
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-brand-400 to-brand-600 text-xs font-semibold text-white">
-          UM
-        </div>
+        <UserMenu user={user} />
       </div>
     </header>
   );

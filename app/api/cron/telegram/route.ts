@@ -18,6 +18,7 @@ import {
   buildPriceRisePage,
 } from "@/lib/alertMessages";
 import { isLastDayOfMonthTashkent } from "@/lib/tashkent";
+import { safeEqual } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -29,14 +30,13 @@ const MARGIN_LOOKBACK_HOURS = 25;
 
 function authorized(req: NextRequest): boolean {
   const secret = process.env.CRON_SECRET;
-  if (!secret) return false;
-  // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>` automatically; the
-  // other two forms just make the endpoint easy to trigger by hand for testing.
-  return (
-    req.headers.get("authorization") === `Bearer ${secret}` ||
-    req.headers.get("x-cron-secret") === secret ||
-    req.nextUrl.searchParams.get("secret") === secret
-  );
+  if (!secret || secret.length < 16) return false;
+  // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>` automatically. For a manual
+  // test, send the same header (or x-cron-secret). Secrets are never accepted in the URL:
+  // URLs end up in logs and browser history.
+  const auth = req.headers.get("authorization") ?? "";
+  const given = auth.startsWith("Bearer ") ? auth.slice(7) : req.headers.get("x-cron-secret") ?? "";
+  return safeEqual(given, secret);
 }
 
 // Folded into one "stock" job (rather than its own cron) because Vercel's Hobby
@@ -116,7 +116,7 @@ export async function GET(req: NextRequest) {
     }
     return NextResponse.json({ error: "pass ?type=stock or ?type=margin" }, { status: 400 });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("[cron/telegram]", err);
+    return NextResponse.json({ error: "internal error" }, { status: 500 });
   }
 }
