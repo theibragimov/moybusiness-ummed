@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { LayoutGrid, BarChart3, Wallet, Users, Building2, Boxes } from "lucide-react";
+import { LayoutGrid, BarChart3, Wallet, Users, Building2, Boxes, CalendarRange } from "lucide-react";
 import { UserMenu } from "@/components/UserMenu";
 import type { CurrentUser } from "@/lib/session";
 import { useLanguage } from "@/lib/i18n/context";
@@ -13,6 +13,7 @@ import { RefreshButton } from "@/components/RefreshButton";
 const NAV_ITEMS = [
   { href: "/", key: "dashboard" as const, icon: LayoutGrid },
   { href: "/analytics", key: "analytics" as const, icon: BarChart3 },
+  { href: "/monthly", key: "monthly" as const, icon: CalendarRange },
   { href: "/warehouse", key: "warehouse" as const, icon: Boxes },
   { href: "/expenses", key: "expenses" as const, icon: Wallet },
   { href: "/crm", key: "crm" as const, icon: Users },
@@ -32,7 +33,7 @@ export function TopNav({ user }: { user: CurrentUser }) {
         </span>
       </Link>
 
-      <nav className="no-scrollbar order-3 grid w-full grid-cols-6 gap-1 rounded-full bg-surface p-1 sm:order-2 sm:flex sm:w-auto sm:flex-1 sm:items-center sm:overflow-x-auto">
+      <nav className="no-scrollbar order-3 grid w-full grid-cols-7 gap-1 rounded-full bg-surface p-1 sm:order-2 sm:flex sm:w-auto sm:flex-1 sm:items-center sm:overflow-x-auto">
         {NAV_ITEMS.map(({ href, key, icon: Icon }) => {
           const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
           return (

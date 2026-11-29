@@ -2409,3 +2409,556 @@ export async function getDormantDebtors3mo(): Promise<DebtorRow[]> {
     .filter((r) => r.lastDemandDate === null || dayOf(r.lastDemandDate) < cutoff)
     .sort((a, b) => a.balance - b.balance);
 }
+
+// ---------- month vs month sales report ----------
+
+/** "cur" = the running month (to date), "prev" = the last closed month. */
+export type MonthReportMode = "cur" | "prev";
+
+export interface MonthPeriod {
+  label: string; // "YYYY-MM"
+  start: string;
+  end: string; // inclusive, YYYY-MM-DD
+  /** True when this is only part of the month (the running month to date, or its like-for-like baseline). */
+  partial: boolean;
+}
+
+export interface MonthHeadline {
+  revenue: number;
+  cogs: number;
+  profit: number;
+  margin: number;
+  orders: number;
+  avgCheck: number;
+  payments: number;
+  qty: number;
+  customers: number;
+}
+
+export interface MoverRow {
+  name: string;
+  cur: number;
+  prev: number;
+  change: number;
+  changePct: number | null;
+}
+
+export interface DropCause {
+  key:
+    | "lostCustomers"
+    | "customersLess"
+    | "customersMore"
+    | "newCustomers"
+    | "outOfStock"
+    | "volume"
+    | "price"
+    | "newProducts"
+    | "fewerOrders"
+    | "avgCheck";
+  amount: number;
+  /** Number of customers/products behind this cause (where meaningful). */
+  count: number;
+}
+
+export interface DropLens {
+  key: "customers" | "products" | "orders";
+  total: number; // revenue change this lens explains (cur − prev)
+  causes: DropCause[];
+}
+
+export interface LostCustomerRow {
+  id: string;
+  name: string;
+  prevRevenue: number;
+  prevOrders: number;
+  debt: number; // what they owe us now (positive), 0 if nothing
+}
+
+export interface LostProductRow {
+  name: string;
+  prevRevenue: number;
+  prevQty: number;
+  stock: number;
+}
+
+export interface UnpaidCustomerRow {
+  id: string;
+  name: string;
+  prevPaid: number;
+  debt: number;
+  lastDemandDate: string | null;
+}
+
+export interface OutOfStockSoldRow {
+  name: string;
+  prevQty: number;
+  prevRevenue: number;
+  curQty: number;
+  stock: number;
+}
+
+export interface ParetoRow {
+  name: string;
+  revenue: number;
+  share: number;
+  cumulative: number;
+}
+
+export interface MonthReportData {
+  mode: MonthReportMode;
+  current: MonthPeriod;
+  baseline: MonthPeriod;
+  /** Full-month revenue of the baseline month, for context when the comparison is like-for-like (partial). */
+  baselineFullRevenue: number;
+  cur: MonthHeadline;
+  prev: MonthHeadline;
+  /** Cumulative revenue (shipments) by day of month, for the trend chart. */
+  daily: { day: number; cur: number | null; prev: number | null }[];
+  productGrowers: MoverRow[];
+  productFallers: MoverRow[];
+  customerGrowers: MoverRow[];
+  customerFallers: MoverRow[];
+  lenses: DropLens[];
+  lostCustomers: LostCustomerRow[];
+  lostProducts: LostProductRow[];
+  unpaidCustomers: UnpaidCustomerRow[];
+  outOfStockSold: OutOfStockSoldRow[];
+  paretoProducts: ParetoRow[];
+  paretoCustomers: ParetoRow[];
+  productCount: number;
+  customerCount: number;
+}
+
+interface MoneyInRow {
+  moment: string;
+  sum: number;
+  agent?: MetaRef;
+}
+
+function addMonths(label: string, delta: number): { label: string; start: string; end: string } {
+  const [y, m] = label.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  const ny = d.getUTCFullYear();
+  const nm = d.getUTCMonth();
+  const l = `${ny}-${String(nm + 1).padStart(2, "0")}`;
+  const lastDay = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
+  return { label: l, start: `${l}-01`, end: `${l}-${String(lastDay).padStart(2, "0")}` };
+}
+
+/** Profit-by-product rows for any range; full calendar months reuse the shared month cache. */
+function getRangeProfitRows(p: MonthPeriod): Promise<ProfitByProductRow[]> {
+  if (!p.partial) return getMonthProfitRows(p);
+  return cached(`profit-range:${p.start}:${p.end}`, () =>
+    fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
+      momentFrom: momentFrom(p.start),
+      momentTo: momentTo(p.end),
+    }).catch(() => [] as ProfitByProductRow[])
+  );
+}
+
+interface ProfitByCounterpartyRow {
+  counterparty: { meta: { href: string }; name: string };
+  salesCount: number;
+  sellSum: number;
+}
+
+interface CustomerSales {
+  id: string;
+  name: string;
+  orders: number;
+  revenue: number;
+}
+
+/**
+ * Per-customer sales for a range, from MoySklad's aggregated profit-by-counterparty
+ * report (~0.5s) — far cheaper than paging every shipment document (~7s per month).
+ */
+function getRangeCustomerSales(p: MonthPeriod): Promise<CustomerSales[]> {
+  const closed = p.end < todayYmd();
+  return cached(
+    `customer-sales-range:${p.start}:${p.end}`,
+    () =>
+      fetchAllRows<ProfitByCounterpartyRow>("report/profit/bycounterparty", {
+        momentFrom: momentFrom(p.start),
+        momentTo: momentTo(p.end),
+      }).then((rows) =>
+        rows.map((r) => ({
+          id: idFromHref(r.counterparty.meta.href),
+          name: r.counterparty.name,
+          orders: r.salesCount,
+          revenue: r.sellSum,
+        }))
+      ),
+    closed ? CLOSED_MONTH_TTL_SECONDS : undefined
+  );
+}
+
+/** Shipment sum per day (index 0 = day 1) for a range, from `report/sales/plotseries`. */
+function getRangeDailySales(start: string, end: string): Promise<number[]> {
+  const closed = end < todayYmd();
+  return cached(
+    `daily-sales-range:${start}:${end}`,
+    async () => {
+      const res = await msGet<{ series: { date: string; sum: number }[] }>("report/sales/plotseries", {
+        momentFrom: momentFrom(start),
+        momentTo: momentTo(end),
+        interval: "day",
+      });
+      const days = new Array<number>(Number(end.slice(8, 10))).fill(0);
+      for (const s of res.series ?? []) {
+        const d = Number(s.date.slice(8, 10));
+        if (d >= 1 && d <= days.length) days[d - 1] += s.sum;
+      }
+      return days;
+    },
+    closed ? CLOSED_MONTH_TTL_SECONDS : undefined
+  );
+}
+
+function getRangeMoneyIn(p: MonthPeriod): Promise<MoneyInRow[]> {
+  const closed = p.end < todayYmd();
+  const filter = dateRangeFilter(p.start, p.end);
+  const trim = (rows: MoneyInRow[]) =>
+    rows.map((r) => ({ moment: r.moment, sum: r.sum, agent: r.agent ? { meta: { href: r.agent.meta.href } } : undefined }));
+  return cached(
+    `money-in-range:${p.start}:${p.end}`,
+    async () => {
+      const [paymentins, cashins] = await Promise.all([
+        fetchAllRows<MoneyInRow>("entity/paymentin", { filter }, 20000).catch(() => [] as MoneyInRow[]),
+        fetchAllRows<MoneyInRow>("entity/cashin", { filter }, 20000).catch(() => [] as MoneyInRow[]),
+      ]);
+      return [...trim(paymentins), ...trim(cashins)];
+    },
+    closed ? CLOSED_MONTH_TTL_SECONDS : undefined
+  );
+}
+
+interface ProductAgg {
+  qty: number;
+  revenue: number;
+  cost: number;
+  profit: number;
+}
+
+function aggregateProducts(rows: ProfitByProductRow[]): Map<string, ProductAgg> {
+  const m = new Map<string, ProductAgg>();
+  for (const r of rows) {
+    const name = r.assortment.name;
+    const cur = m.get(name) ?? { qty: 0, revenue: 0, cost: 0, profit: 0 };
+    cur.qty += r.sellQuantity;
+    cur.revenue += r.sellSum;
+    cur.cost += r.sellCostSum;
+    cur.profit += r.profit;
+    m.set(name, cur);
+  }
+  return m;
+}
+
+function aggregateCustomers(
+  rows: CustomerSales[],
+  segmentOf: (id: string) => CounterpartySegment | undefined
+): Map<string, { revenue: number; orders: number }> {
+  const m = new Map<string, { revenue: number; orders: number }>();
+  for (const r of rows) {
+    const seg = segmentOf(r.id);
+    if (seg === "supplier" || seg === "employee") continue;
+    const cur = m.get(r.id) ?? { revenue: 0, orders: 0 };
+    cur.revenue += r.revenue;
+    cur.orders += r.orders;
+    m.set(r.id, cur);
+  }
+  return m;
+}
+
+function headline(profitRows: ProfitByProductRow[], sales: CustomerSales[], moneyIn: MoneyInRow[], customers: number): MonthHeadline {
+  const revenue = profitRows.reduce((s, r) => s + r.sellSum, 0);
+  const cogs = profitRows.reduce((s, r) => s + r.sellCostSum, 0);
+  const profit = profitRows.reduce((s, r) => s + r.profit, 0);
+  const qty = profitRows.reduce((s, r) => s + Math.max(r.sellQuantity, 0), 0);
+  const shipments = sales.reduce((s, r) => s + r.revenue, 0);
+  const orders = sales.reduce((s, r) => s + r.orders, 0);
+  return {
+    revenue,
+    cogs,
+    profit,
+    margin: revenue > 0 ? profit / revenue : 0,
+    orders,
+    avgCheck: orders > 0 ? shipments / orders : 0,
+    payments: moneyIn.reduce((s, p) => s + p.sum, 0),
+    qty,
+    customers,
+  };
+}
+
+function movers(cur: Map<string, number>, prev: Map<string, number>, nameOf: (k: string) => string, limit: number) {
+  const keys = new Set([...cur.keys(), ...prev.keys()]);
+  const rows: MoverRow[] = [...keys].map((k) => {
+    const c = cur.get(k) ?? 0;
+    const p = prev.get(k) ?? 0;
+    return { name: nameOf(k), cur: c, prev: p, change: c - p, changePct: p !== 0 ? (c - p) / Math.abs(p) : null };
+  });
+  return {
+    growers: rows.filter((r) => r.change > 0).sort((a, b) => b.change - a.change).slice(0, limit),
+    fallers: rows.filter((r) => r.change < 0).sort((a, b) => a.change - b.change).slice(0, limit),
+  };
+}
+
+function pareto(entries: [string, number][]): ParetoRow[] {
+  const positive = entries.filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  const total = positive.reduce((s, [, v]) => s + v, 0);
+  const result: ParetoRow[] = [];
+  let cumulative = 0;
+  for (const [name, revenue] of positive) {
+    if (cumulative >= 0.8) break; // include the item that crosses 80%, then stop
+    const share = total > 0 ? revenue / total : 0;
+    cumulative += share;
+    result.push({ name, revenue, share, cumulative });
+  }
+  return result;
+}
+
+function cumulative(perDay: number[]): number[] {
+  let run = 0;
+  return perDay.map((v) => (run += v));
+}
+
+const MOVERS_LIMIT = 25;
+
+export function getMonthReport(mode: MonthReportMode): Promise<MonthReportData> {
+  return cached(`month-report:${mode}:${todayYmd()}`, () => getMonthReportImpl(mode));
+}
+
+async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportData> {
+  const today = todayYmd();
+  const thisMonth = lastMonths(1)[0];
+
+  // "Bu oy": the running month to date vs the same days of last month (like-for-like),
+  // so a half-finished month isn't compared against a whole one.
+  // "O'tgan oy": last full month vs the full month before it.
+  let current: MonthPeriod;
+  let baseline: MonthPeriod;
+  let baselineFull: { label: string; start: string; end: string };
+  if (mode === "cur") {
+    const prevM = addMonths(thisMonth.label, -1);
+    const dayN = Number(today.slice(8, 10));
+    const prevLast = Number(prevM.end.slice(8, 10));
+    const isLastDay = today === thisMonth.end;
+    const baseEndDay = isLastDay ? prevLast : Math.min(dayN, prevLast);
+    current = { label: thisMonth.label, start: thisMonth.start, end: today, partial: !isLastDay };
+    baseline = {
+      label: prevM.label,
+      start: prevM.start,
+      end: `${prevM.label}-${String(baseEndDay).padStart(2, "0")}`,
+      partial: baseEndDay < prevLast,
+    };
+    baselineFull = prevM;
+  } else {
+    const prevM = addMonths(thisMonth.label, -1);
+    const prev2 = addMonths(thisMonth.label, -2);
+    current = { ...prevM, partial: false };
+    baseline = { ...prev2, partial: false };
+    baselineFull = prev2;
+  }
+
+  const [curProfit, prevProfit, curSales, prevSales, curDaily, baseDaily, curMoney, prevMoney, counterparties, stock] =
+    await Promise.all([
+      getRangeProfitRows(current),
+      getRangeProfitRows(baseline),
+      getRangeCustomerSales(current),
+      getRangeCustomerSales(baseline),
+      getRangeDailySales(current.start, current.end),
+      getRangeDailySales(baselineFull.start, baselineFull.end),
+      getRangeMoneyIn(current),
+      getRangeMoneyIn(baseline),
+      getCounterparties(),
+      getFullStockSnapshot(),
+    ]);
+
+  const balanceById = new Map(counterparties.map((c) => [c.id, c]));
+  const salesNames = new Map([...prevSales, ...curSales].map((r) => [r.id, r.name]));
+  const nameOfCustomer = (id: string) => balanceById.get(id)?.name ?? salesNames.get(id) ?? id;
+  const segmentOf = (id: string) => balanceById.get(id)?.segment;
+  const debtOf = (id: string) => {
+    const b = balanceById.get(id)?.balance ?? 0;
+    return b < -100 ? -b : 0; // ignore sub-1-so'm rounding leftovers
+  };
+  const stockByName = new Map<string, number>();
+  for (const s of stock) stockByName.set(s.name, (stockByName.get(s.name) ?? 0) + s.stock);
+
+  const curProducts = aggregateProducts(curProfit);
+  const prevProducts = aggregateProducts(prevProfit);
+  const curCustomers = aggregateCustomers(curSales, segmentOf);
+  const prevCustomers = aggregateCustomers(prevSales, segmentOf);
+
+  const cur = headline(curProfit, curSales, curMoney, curCustomers.size);
+  const prev = headline(prevProfit, prevSales, prevMoney, prevCustomers.size);
+
+  // ----- movers -----
+  const revMap = (m: Map<string, { revenue: number }>) => new Map([...m.entries()].map(([k, v]) => [k, v.revenue]));
+  const productMovers = movers(revMap(curProducts), revMap(prevProducts), (k) => k, MOVERS_LIMIT);
+  const customerMovers = movers(revMap(curCustomers), revMap(prevCustomers), nameOfCustomer, MOVERS_LIMIT);
+
+  // ----- why it changed: three independent views, each summing to its own total change -----
+  const customerLens: DropLens = (() => {
+    const c: Record<"lostCustomers" | "customersLess" | "customersMore" | "newCustomers", { amount: number; count: number }> = {
+      lostCustomers: { amount: 0, count: 0 },
+      customersLess: { amount: 0, count: 0 },
+      customersMore: { amount: 0, count: 0 },
+      newCustomers: { amount: 0, count: 0 },
+    };
+    for (const id of new Set([...curCustomers.keys(), ...prevCustomers.keys()])) {
+      const a = curCustomers.get(id)?.revenue ?? 0;
+      const b = prevCustomers.get(id)?.revenue ?? 0;
+      const key = b > 0 && a === 0 ? "lostCustomers" : b === 0 && a > 0 ? "newCustomers" : a < b ? "customersLess" : a > b ? "customersMore" : null;
+      if (!key) continue;
+      c[key].amount += a - b;
+      c[key].count += 1;
+    }
+    const curTotal = [...curCustomers.values()].reduce((s, v) => s + v.revenue, 0);
+    const prevTotal = [...prevCustomers.values()].reduce((s, v) => s + v.revenue, 0);
+    return {
+      key: "customers",
+      total: curTotal - prevTotal,
+      causes: (Object.keys(c) as (keyof typeof c)[]).map((key) => ({ key, ...c[key] })),
+    };
+  })();
+
+  const productLens: DropLens = (() => {
+    const c = {
+      outOfStock: { amount: 0, count: 0 },
+      volume: { amount: 0, count: 0 },
+      price: { amount: 0, count: 0 },
+      newProducts: { amount: 0, count: 0 },
+    };
+    for (const name of new Set([...curProducts.keys(), ...prevProducts.keys()])) {
+      const a = curProducts.get(name) ?? { qty: 0, revenue: 0, cost: 0, profit: 0 };
+      const b = prevProducts.get(name) ?? { qty: 0, revenue: 0, cost: 0, profit: 0 };
+      const delta = a.revenue - b.revenue;
+      if (delta === 0) continue;
+      if (b.revenue <= 0 && b.qty <= 0) {
+        c.newProducts.amount += delta;
+        c.newProducts.count += 1;
+        continue;
+      }
+      if (delta < 0 && (stockByName.get(name) ?? 0) <= 0) {
+        c.outOfStock.amount += delta;
+        c.outOfStock.count += 1;
+        continue;
+      }
+      if (a.qty > 0 && b.qty > 0) {
+        const pa = a.revenue / a.qty;
+        const pb = b.revenue / b.qty;
+        const priceEffect = (pa - pb) * a.qty;
+        c.price.amount += priceEffect;
+        if (Math.abs(pa - pb) > 0.5) c.price.count += 1;
+        c.volume.amount += delta - priceEffect;
+        if (a.qty !== b.qty) c.volume.count += 1;
+      } else {
+        c.volume.amount += delta;
+        c.volume.count += 1;
+      }
+    }
+    return {
+      key: "products",
+      total: cur.revenue - prev.revenue,
+      causes: (Object.keys(c) as (keyof typeof c)[]).map((key) => ({ key, ...c[key] })),
+    };
+  })();
+
+  const ordersLens: DropLens = (() => {
+    const curShip = cur.orders * cur.avgCheck;
+    const prevShip = prev.orders * prev.avgCheck;
+    const fewer = (cur.orders - prev.orders) * prev.avgCheck;
+    return {
+      key: "orders",
+      total: curShip - prevShip,
+      causes: [
+        { key: "fewerOrders", amount: fewer, count: cur.orders - prev.orders },
+        { key: "avgCheck", amount: curShip - prevShip - fewer, count: 0 },
+      ],
+    };
+  })();
+
+  // ----- what happened last month but not this month -----
+  const lostCustomers: LostCustomerRow[] = [...prevCustomers.entries()]
+    .filter(([id, v]) => v.revenue > 0 && !curCustomers.has(id))
+    .map(([id, v]) => ({ id, name: nameOfCustomer(id), prevRevenue: v.revenue, prevOrders: v.orders, debt: debtOf(id) }))
+    .sort((a, b) => b.prevRevenue - a.prevRevenue);
+
+  const lostProducts: LostProductRow[] = [...prevProducts.entries()]
+    .filter(([name, v]) => v.qty > 0 && (curProducts.get(name)?.qty ?? 0) <= 0)
+    .map(([name, v]) => ({ name, prevRevenue: v.revenue, prevQty: v.qty, stock: stockByName.get(name) ?? 0 }))
+    .sort((a, b) => b.prevRevenue - a.prevRevenue);
+
+  // ----- paid last month, not this month -----
+  const paidBy = (rows: MoneyInRow[]) => {
+    const m = new Map<string, number>();
+    for (const p of rows) {
+      const href = p.agent?.meta.href;
+      if (!href) continue;
+      const id = idFromHref(href);
+      const seg = segmentOf(id);
+      if (seg === "supplier" || seg === "employee") continue;
+      m.set(id, (m.get(id) ?? 0) + p.sum);
+    }
+    return m;
+  };
+  const curPaid = paidBy(curMoney);
+  const prevPaid = paidBy(prevMoney);
+  const unpaidCustomers: UnpaidCustomerRow[] = [...prevPaid.entries()]
+    .filter(([id, sum]) => sum > 0 && !curPaid.has(id))
+    .map(([id, sum]) => ({
+      id,
+      name: nameOfCustomer(id),
+      prevPaid: sum,
+      debt: debtOf(id),
+      lastDemandDate: balanceById.get(id)?.lastDemandDate ?? null,
+    }))
+    .sort((a, b) => b.debt - a.debt || b.prevPaid - a.prevPaid);
+
+  // ----- sold in the baseline month, out of stock now -----
+  const outOfStockSold: OutOfStockSoldRow[] = [...prevProducts.entries()]
+    .filter(([name, v]) => v.qty > 0 && stockByName.has(name) && (stockByName.get(name) ?? 0) <= 0)
+    .map(([name, v]) => ({
+      name,
+      prevQty: v.qty,
+      prevRevenue: v.revenue,
+      curQty: curProducts.get(name)?.qty ?? 0,
+      stock: stockByName.get(name) ?? 0,
+    }))
+    .sort((a, b) => b.prevRevenue - a.prevRevenue);
+
+  // ----- daily cumulative trend -----
+  const curCum = cumulative(curDaily);
+  const prevCum = cumulative(baseDaily);
+  const todayDay = mode === "cur" ? Number(today.slice(8, 10)) : Infinity;
+  const maxDays = Math.max(curCum.length, prevCum.length);
+  const daily = Array.from({ length: maxDays }, (_, i) => ({
+    day: i + 1,
+    cur: i < curCum.length && i + 1 <= todayDay ? curCum[i] : null,
+    prev: i < prevCum.length ? prevCum[i] : null,
+  }));
+
+  return {
+    mode,
+    current,
+    baseline,
+    baselineFullRevenue: prevCum[prevCum.length - 1] ?? 0,
+    cur,
+    prev,
+    daily,
+    productGrowers: productMovers.growers,
+    productFallers: productMovers.fallers,
+    customerGrowers: customerMovers.growers,
+    customerFallers: customerMovers.fallers,
+    lenses: [customerLens, productLens, ordersLens],
+    lostCustomers,
+    lostProducts,
+    unpaidCustomers,
+    outOfStockSold,
+    paretoProducts: pareto([...curProducts.entries()].map(([k, v]) => [k, v.revenue])),
+    paretoCustomers: pareto([...curCustomers.entries()].map(([k, v]) => [nameOfCustomer(k), v.revenue])),
+    productCount: [...curProducts.values()].filter((v) => v.revenue > 0).length,
+    customerCount: [...curCustomers.values()].filter((v) => v.revenue > 0).length,
+  };
+}

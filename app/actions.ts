@@ -14,6 +14,7 @@ import {
   getDebtsData,
   getNetProfitData,
   getCustomerAbc,
+  getMonthReport,
 } from "@/lib/reports";
 import { todayYmd, monthStartYmd, monthEndYmd } from "@/lib/tashkent";
 import { requireUser } from "@/lib/session";
@@ -45,6 +46,7 @@ export async function warmAllData() {
     getDebtsData(),
     getNetProfitData(from, to),
     getCustomerAbc(from, to),
+    getMonthReport("cur"),
   ]);
 }
 
