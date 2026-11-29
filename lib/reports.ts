@@ -1,7 +1,7 @@
 import "server-only";
 import { buildFilter, entityHref, fetchAllRows, msGet, type MsListResponse } from "./moysklad";
 import { dayOf, momentFrom, momentTo, lastMonths, todayYmd, daysAgoYmd, hoursAgoMoment } from "./tashkent";
-import { cached } from "./cache";
+import { cached, cachedStable } from "./cache";
 
 // ---------- shared types ----------
 
@@ -147,8 +147,6 @@ export interface DashboardData {
   operatingExpensesSum: number;
   netProfit: number;
   netMargin: number;
-  // last 12 real calendar months, for the monthly revenue/profit/expenses trend chart
-  monthlyPL: MonthlyPLRow[];
 }
 
 /**
@@ -157,19 +155,21 @@ export interface DashboardData {
  * cached for a day (shared by the dashboard, net-profit and month-end reports)
  * while the running month keeps the normal short TTL.
  */
-const CLOSED_MONTH_TTL_SECONDS = 24 * 60 * 60;
+const CLOSED_MONTH_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 function getMonthProfitRows(m: { label: string; start: string; end: string }): Promise<ProfitByProductRow[]> {
   const closed = m.end < todayYmd();
-  return cached(
-    `profit-month:${m.label}`,
-    () =>
-      fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
-        momentFrom: momentFrom(m.start),
-        momentTo: momentTo(m.end),
-      }).catch(() => [] as ProfitByProductRow[]),
-    closed ? CLOSED_MONTH_TTL_SECONDS : undefined
-  );
+  // A failed fetch must reject inside the cache (so it is retried next time)
+  // rather than resolve to [] — an empty result would be cached as real data.
+  const fetchRows = () =>
+    fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
+      momentFrom: momentFrom(m.start),
+      momentTo: momentTo(m.end),
+    });
+  const rows = closed
+    ? cachedStable(`profit-month:${m.label}`, fetchRows, CLOSED_MONTH_TTL_SECONDS)
+    : cached(`profit-month:${m.label}`, fetchRows);
+  return rows.catch(() => [] as ProfitByProductRow[]);
 }
 
 
@@ -177,6 +177,16 @@ function getMonthProfitRows(m: { label: string; start: string; end: string }): P
  * Revenue, gross profit, net profit and operating expenses for each of the last
  * `count` real calendar months (oldest first), for the dashboard trend chart.
  */
+/**
+ * The dashboard's 12-month trend. Loaded separately from the rest of the
+ * dashboard (see MonthlyPLSection): a cold load is 12 slow MoySklad reports,
+ * which can exceed a serverless function's time limit and used to take the
+ * whole dashboard down with it.
+ */
+export function getDashboardMonthlyPL(): Promise<MonthlyPLRow[]> {
+  return cached(`monthly-pl:${todayYmd()}`, () => getMonthlyPL(12));
+}
+
 async function getMonthlyPL(count: number): Promise<MonthlyPLRow[]> {
   const months = lastMonths(count);
   const [profitByMonth, opexRows, expenseItemNames] = await Promise.all([
@@ -295,7 +305,7 @@ export function getDashboardData(todayYmd: string, monthStartYmd: string): Promi
 }
 
 async function getDashboardDataImpl(todayYmd: string, monthStartYmd: string): Promise<DashboardData> {
-  const [monthDemands, monthCashouts, moneyReport, expenseItemNames, counterpartyMeta, monthlyPL, monthMoneyInSum] =
+  const [monthDemands, monthCashouts, moneyReport, expenseItemNames, counterpartyMeta, profitRows, monthMoneyInSum] =
     await Promise.all([
       listDemands(monthStartYmd, todayYmd),
       listCashOutflows(monthStartYmd, todayYmd),
@@ -305,7 +315,8 @@ async function getDashboardDataImpl(todayYmd: string, monthStartYmd: string): Pr
       }).catch(() => ({ money: { balance: 0 } })),
       getExpenseItemNames(),
       getCounterpartyMeta(),
-      getMonthlyPL(12),
+      // Same cache entry as the trend chart's current month: one slow report, not two.
+      getMonthProfitRows(lastMonths(1)[0]),
       getMoneyInSum(monthStartYmd, todayYmd),
     ]);
 
@@ -325,10 +336,6 @@ async function getDashboardDataImpl(todayYmd: string, monthStartYmd: string): Pr
 
   const productMap = new Map<string, { qty: number; sum: number }>();
   // top products this month, from the profit-by-product report (already aggregated server-side)
-  const profitRows = await fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
-    momentFrom: momentFrom(monthStartYmd),
-    momentTo: momentTo(todayYmd),
-  }).catch(() => [] as ProfitByProductRow[]);
   for (const r of profitRows) {
     productMap.set(r.assortment.name, { qty: r.sellQuantity, sum: r.sellSum });
   }
@@ -403,7 +410,6 @@ async function getDashboardDataImpl(todayYmd: string, monthStartYmd: string): Pr
     topProducts,
     topCustomers,
     expensesByCategory,
-    monthlyPL,
   };
 }
 

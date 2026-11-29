@@ -14,6 +14,7 @@ import {
   getDebtsData,
   getNetProfitData,
   getCustomerAbc,
+  getDashboardMonthlyPL,
 } from "@/lib/reports";
 import { todayYmd, monthStartYmd, monthEndYmd } from "@/lib/tashkent";
 import { requireUser } from "@/lib/session";
@@ -46,6 +47,11 @@ export async function warmAllData() {
     getNetProfitData(from, to),
     getCustomerAbc(from, to),
   ]);
+}
+
+export async function getDashboardMonthlyPLAction() {
+  await requireUser();
+  return getDashboardMonthlyPL();
 }
 
 export async function searchProductsAction(query: string) {
