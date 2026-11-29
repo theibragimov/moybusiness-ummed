@@ -157,78 +157,77 @@ export interface DashboardData {
  */
 const CLOSED_MONTH_TTL_SECONDS = 30 * 24 * 60 * 60;
 
-function getMonthProfitRows(m: { label: string; start: string; end: string }): Promise<ProfitByProductRow[]> {
-  const closed = m.end < todayYmd();
-  // A failed fetch must reject inside the cache (so it is retried next time)
-  // rather than resolve to [] — an empty result would be cached as real data.
+type MonthRange = { label: string; start: string; end: string };
+
+/**
+ * Cached per-month profit report. A failed fetch rejects (and so is retried
+ * next time) instead of resolving to [] — an empty result would be cached as
+ * real data.
+ */
+function getMonthProfitRowsStrict(m: MonthRange): Promise<ProfitByProductRow[]> {
   const fetchRows = () =>
     fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
       momentFrom: momentFrom(m.start),
       momentTo: momentTo(m.end),
     });
-  const rows = closed
+  return m.end < todayYmd()
     ? cachedStable(`profit-month:${m.label}`, fetchRows, CLOSED_MONTH_TTL_SECONDS)
     : cached(`profit-month:${m.label}`, fetchRows);
-  return rows.catch(() => [] as ProfitByProductRow[]);
 }
 
-
-/**
- * Revenue, gross profit, net profit and operating expenses for each of the last
- * `count` real calendar months (oldest first), for the dashboard trend chart.
- */
-/**
- * The dashboard's 12-month trend. Loaded separately from the rest of the
- * dashboard (see MonthlyPLSection): a cold load is 12 slow MoySklad reports,
- * which can exceed a serverless function's time limit and used to take the
- * whole dashboard down with it.
- */
-export function getDashboardMonthlyPL(): Promise<MonthlyPLRow[]> {
-  return cached(`monthly-pl:${todayYmd()}`, () => getMonthlyPL(12));
+function getMonthProfitRows(m: MonthRange): Promise<ProfitByProductRow[]> {
+  return getMonthProfitRowsStrict(m).catch(() => [] as ProfitByProductRow[]);
 }
 
-async function getMonthlyPL(count: number): Promise<MonthlyPLRow[]> {
-  const months = lastMonths(count);
-  const [profitByMonth, opexRows, expenseItemNames] = await Promise.all([
-    Promise.all(
-      months.map((m) =>
-        getMonthProfitRows(m)
-      )
-    ),
-    listCashOutflows(months[0].start, months[months.length - 1].end),
+export const DASHBOARD_TREND_MONTHS = 12;
+
+/**
+ * One month of the dashboard's 12-month trend (index 0 = oldest). The chart
+ * asks for each month in its own request (see MonthlyPLSection): building all
+ * 12 in one request takes ~90s cold — past the serverless time limit — and a
+ * request cut off mid-way leaves MoySklad's one-at-a-time queue busy, so the
+ * retry hangs too. One month is a few seconds and is cached on its own
+ * (a finished month for 30 days).
+ */
+export function getDashboardMonthPL(index: number): Promise<MonthlyPLRow> {
+  const m = lastMonths(DASHBOARD_TREND_MONTHS)[index];
+  if (!m) return Promise.reject(new Error("invalid month"));
+  const build = () => buildMonthPL(m);
+  return m.end < todayYmd()
+    ? cachedStable(`month-pl:${m.label}`, build, CLOSED_MONTH_TTL_SECONDS)
+    : cached(`month-pl:${m.label}`, build);
+}
+
+async function buildMonthPL(m: MonthRange): Promise<MonthlyPLRow> {
+  const [profitRows, opexRows, expenseItemNames] = await Promise.all([
+    getMonthProfitRowsStrict(m),
+    listCashOutflows(m.start, m.end),
     getExpenseItemNames(),
   ]);
 
-  const opexByMonth = new Map<string, number>();
-  const opexByMonthCategory = new Map<string, Map<string, number>>();
+  let expenses = 0;
+  const byCategory = new Map<string, number>();
   for (const r of opexRows) {
     const cat = categoryName(r, expenseItemNames);
     if (isNonExpenseCategory(cat)) continue;
-    const month = dayOf(r.moment).slice(0, 7);
-    opexByMonth.set(month, (opexByMonth.get(month) ?? 0) + r.sum);
-    const catMap = opexByMonthCategory.get(month) ?? new Map<string, number>();
-    catMap.set(cat, (catMap.get(cat) ?? 0) + r.sum);
-    opexByMonthCategory.set(month, catMap);
+    expenses += r.sum;
+    byCategory.set(cat, (byCategory.get(cat) ?? 0) + r.sum);
   }
 
-  return months.map((m, i) => {
-    const revenue = profitByMonth[i].reduce((s, r) => s + r.sellSum, 0);
-    const cogs = profitByMonth[i].reduce((s, r) => s + r.sellCostSum, 0);
-    const grossProfit = profitByMonth[i].reduce((s, r) => s + r.profit, 0);
-    const expenses = opexByMonth.get(m.label) ?? 0;
-    const expensesByCategory = [...(opexByMonthCategory.get(m.label) ?? new Map<string, number>()).entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([category, sum]) => ({ category, sum }));
-    return {
-      label: m.label,
-      revenue,
-      cogs,
-      grossProfit,
-      netProfit: grossProfit - expenses,
-      expenses,
-      expensesByCategory,
-    };
-  });
+  const revenue = profitRows.reduce((s, r) => s + r.sellSum, 0);
+  const cogs = profitRows.reduce((s, r) => s + r.sellCostSum, 0);
+  const grossProfit = profitRows.reduce((s, r) => s + r.profit, 0);
+  return {
+    label: m.label,
+    revenue,
+    cogs,
+    grossProfit,
+    netProfit: grossProfit - expenses,
+    expenses,
+    expensesByCategory: [...byCategory.entries()]
+      .sort((x, y) => y[1] - x[1])
+      .map(([category, sum]) => ({ category, sum })),
+  };
 }
 
 // ---------- month-end summary (Telegram, last day of the month) ----------

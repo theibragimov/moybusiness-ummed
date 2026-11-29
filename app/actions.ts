@@ -14,7 +14,8 @@ import {
   getDebtsData,
   getNetProfitData,
   getCustomerAbc,
-  getDashboardMonthlyPL,
+  getDashboardMonthPL,
+  DASHBOARD_TREND_MONTHS,
 } from "@/lib/reports";
 import { todayYmd, monthStartYmd, monthEndYmd } from "@/lib/tashkent";
 import { requireUser } from "@/lib/session";
@@ -49,9 +50,11 @@ export async function warmAllData() {
   ]);
 }
 
-export async function getDashboardMonthlyPLAction() {
+export async function getDashboardMonthPLAction(index: number) {
   await requireUser();
-  return getDashboardMonthlyPL();
+  index = Math.trunc(Number(index));
+  if (!(index >= 0 && index < DASHBOARD_TREND_MONTHS)) throw new Error("invalid month");
+  return getDashboardMonthPL(index);
 }
 
 export async function searchProductsAction(query: string) {
