@@ -18,7 +18,7 @@ import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, X
 import { useLanguage } from "@/lib/i18n/context";
 import { formatMoney, formatNumber, formatPercent, fromMs } from "@/lib/format";
 import { Card } from "@/components/Card";
-import type { DropCause, DropLens, MonthPeriod, MonthReportData, MoverRow } from "@/lib/reports";
+import type { AbcGroup, AbcRow, DropCause, DropLens, MonthPeriod, MonthReportData, MoverRow } from "@/lib/reports";
 
 const PREVIEW_ROWS = 10;
 
@@ -92,61 +92,85 @@ function KpiCard({
 
 type Column<T> = { header: string; right?: boolean; render: (row: T) => ReactNode };
 
+/**
+ * Table on sm+ screens (the first column flexes and truncates, numbers never wrap or get cut),
+ * and a stacked card list on phones so nothing needs horizontal scrolling.
+ */
 function DataTable<T>({
   rows,
   columns,
   emptyText,
   rowKey,
-  minWidth = 520,
+  rowTitle,
+  rowClass,
+  preview = PREVIEW_ROWS,
 }: {
   rows: T[];
   columns: Column<T>[];
   emptyText: string;
   rowKey: (row: T, i: number) => string;
-  minWidth?: number;
+  /** Full text for the first column's tooltip (it may be truncated). */
+  rowTitle?: (row: T) => string;
+  rowClass?: (row: T) => string;
+  preview?: number;
 }) {
   const { t } = useLanguage();
   const [expanded, setExpanded] = useState(false);
-  const shown = expanded ? rows : rows.slice(0, PREVIEW_ROWS);
+  const shown = expanded ? rows : rows.slice(0, preview);
   if (rows.length === 0) return <p className="py-6 text-center text-sm text-ink-400">{emptyText}</p>;
+  const [first, ...rest] = columns;
   return (
     <div>
-      <div className="-mx-1 overflow-x-auto px-1">
-        <table className="w-full text-sm" style={{ minWidth }}>
-          <thead>
-            <tr className="text-left text-xs uppercase tracking-wide text-ink-400">
-              <th className="pb-2 pr-2 font-medium">#</th>
-              {columns.map((c) => (
-                <th key={c.header} className={`pb-2 pr-2 font-medium ${c.right ? "text-right" : ""}`}>
-                  {c.header}
-                </th>
+      {/* sm+ : table */}
+      <table className="hidden w-full text-sm sm:table">
+        <thead>
+          <tr className="text-left text-xs uppercase tracking-wide text-ink-400">
+            <th className="pb-2 pr-2 font-medium">#</th>
+            {columns.map((c) => (
+              <th key={c.header} className={`pb-2 pl-3 font-medium ${c.right ? "whitespace-nowrap text-right" : ""}`}>
+                {c.header}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-surface">
+          {shown.map((r, i) => (
+            <tr key={rowKey(r, i)} className={rowClass?.(r) ?? ""}>
+              <td className="py-2.5 pr-2 align-top text-ink-400">{i + 1}</td>
+              <td className="w-full max-w-0 py-2.5 pl-3 align-top font-medium text-ink-900" title={rowTitle?.(r)}>
+                <div className="truncate">{first.render(r)}</div>
+              </td>
+              {rest.map((c) => (
+                <td key={c.header} className="whitespace-nowrap py-2.5 pl-3 text-right align-top text-ink-700">
+                  {c.render(r)}
+                </td>
               ))}
             </tr>
-          </thead>
-          <tbody className="divide-y divide-surface">
-            {shown.map((r, i) => (
-              <tr key={rowKey(r, i)}>
-                <td className="py-2.5 pr-2 text-ink-400">{i + 1}</td>
-                {columns.map((c, ci) => (
-                  <td
-                    key={c.header}
-                    className={`py-2.5 pr-2 ${
-                      c.right
-                        ? "whitespace-nowrap text-right text-ink-700"
-                        : ci === 0
-                          ? "max-w-[150px] truncate font-medium text-ink-900 sm:max-w-[280px]"
-                          : "text-ink-700"
-                    }`}
-                  >
-                    {c.render(r)}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {rows.length > PREVIEW_ROWS && (
+          ))}
+        </tbody>
+      </table>
+
+      {/* phones : stacked cards */}
+      <ul className="divide-y divide-surface sm:hidden">
+        {shown.map((r, i) => (
+          <li key={rowKey(r, i)} className={`py-3 ${rowClass?.(r) ?? ""}`}>
+            <div className="flex gap-2 text-sm font-medium text-ink-900">
+              <span className="text-ink-400">{i + 1}</span>
+              <div className="min-w-0 flex-1 break-words">{first.render(r)}</div>
+            </div>
+            <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 pl-5 text-xs">
+              {rest.map((c) => (
+                <div key={c.header} className="min-w-0">
+                  <dt className="text-ink-400">{c.header}</dt>
+                  <dd className="text-ink-700">{c.render(r)}</dd>
+                </div>
+              ))}
+            </dl>
+          </li>
+        ))}
+      </ul>
+
+      {rows.length > preview && (
         <button
           onClick={() => setExpanded((v) => !v)}
           className="mt-3 rounded-full bg-surface px-4 py-2 text-xs font-semibold text-ink-500 hover:text-ink-900"
@@ -158,12 +182,125 @@ function DataTable<T>({
   );
 }
 
+type Tone = "rose" | "amber" | "slate";
+
+const TONE: Record<Tone, { bar: string; chip: string; row: string; dot: string }> = {
+  rose: { bar: "border-rose-500 bg-rose-50", chip: "bg-rose-500 text-white", row: "", dot: "bg-rose-500" },
+  amber: { bar: "border-amber-500 bg-amber-50", chip: "bg-amber-500 text-white", row: "", dot: "bg-amber-500" },
+  slate: { bar: "border-slate-300 bg-slate-50", chip: "bg-slate-400 text-white", row: "", dot: "bg-slate-400" },
+};
+
+/** A coloured, labelled group of rows — "what to do" first, the rows underneath. */
+function ActionGroup({
+  tone,
+  title,
+  note,
+  count,
+  children,
+}: {
+  tone: Tone;
+  title: string;
+  note?: string;
+  count: number;
+  children: ReactNode;
+}) {
+  if (count === 0) return null;
+  return (
+    <section className="space-y-2">
+      <div className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border-l-4 px-3 py-2 ${TONE[tone].bar}`}>
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-ink-900">{title}</p>
+          {note && <p className="text-xs text-ink-500">{note}</p>}
+        </div>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${TONE[tone].chip}`}>{count}</span>
+      </div>
+      <div className="px-1">{children}</div>
+    </section>
+  );
+}
+
+const ABC_BADGE: Record<AbcGroup, string> = {
+  A: "bg-emerald-500 text-white",
+  B: "bg-amber-500 text-white",
+  C: "bg-slate-300 text-ink-700",
+};
+const ABC_TILE: Record<AbcGroup, string> = {
+  A: "ring-emerald-500 bg-emerald-50",
+  B: "ring-amber-500 bg-amber-50",
+  C: "ring-slate-300 bg-slate-50",
+};
+
+function AbcCard({ title, rows, money }: { title: string; rows: AbcRow[]; money: (v: number) => string }) {
+  const { t, locale } = useLanguage();
+  const m = t.monthly;
+  const [filter, setFilter] = useState<AbcGroup | "all">("all");
+  const total = rows.reduce((s, r) => s + r.revenue, 0);
+  const summary = (["A", "B", "C"] as const).map((g) => {
+    const items = rows.filter((r) => r.group === g);
+    const revenue = items.reduce((s, r) => s + r.revenue, 0);
+    return { g, count: items.length, revenue, share: total > 0 ? revenue / total : 0 };
+  });
+  const label: Record<AbcGroup, string> = { A: m.abcGroupA, B: m.abcGroupB, C: m.abcGroupC };
+  const filtered = filter === "all" ? rows : rows.filter((r) => r.group === filter);
+  return (
+    <Card title={title}>
+      <div className="mb-4 grid grid-cols-3 gap-2">
+        {summary.map((s) => (
+          <button
+            key={s.g}
+            onClick={() => setFilter((f) => (f === s.g ? "all" : s.g))}
+            className={`rounded-2xl p-3 text-left ring-2 transition ${
+              filter === s.g ? ABC_TILE[s.g] : "bg-surface ring-transparent hover:ring-slate-200"
+            }`}
+          >
+            <div className="flex items-center gap-1.5">
+              <span className={`flex h-6 w-6 items-center justify-center rounded-lg text-xs font-bold ${ABC_BADGE[s.g]}`}>{s.g}</span>
+              <span className="hidden truncate text-xs font-medium text-ink-500 sm:inline">{label[s.g].split(" — ")[1]}</span>
+            </div>
+            <p className="mt-2 text-lg font-bold text-ink-900">{formatPercent(s.share)}</p>
+            <p className="text-xs text-ink-500">{m.abcItems.replace("{n}", formatNumber(s.count, locale))}</p>
+            <p className="truncate text-xs text-ink-400">{money(s.revenue)}</p>
+          </button>
+        ))}
+      </div>
+      <DataTable
+        key={filter}
+        rows={filtered}
+        emptyText={t.common.noData}
+        rowKey={(r, i) => r.name + i}
+        rowTitle={(r) => r.name}
+        rowClass={(r) => (r.group === "A" ? "bg-emerald-50/40" : "")}
+        columns={[
+          {
+            header: m.name,
+            render: (r) => (
+              <span className="flex min-w-0 items-center gap-2">
+                <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${ABC_BADGE[r.group]}`}>{r.group}</span>
+                <span className="truncate">{r.name}</span>
+              </span>
+            ),
+          },
+          { header: `${m.revenue}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.revenue, locale) },
+          { header: m.share, right: true, render: (r) => formatPercent(r.share) },
+          { header: m.cumulative, right: true, render: (r) => formatPercent(r.cumulative) },
+        ]}
+      />
+    </Card>
+  );
+}
+
+/** A debt of 20 mln so'm or more (MoySklad stores sums ×100), or no payment for this many days, is urgent. */
+const DEBT_CRITICAL = 20_000_000 * 100;
+const DEBT_CRITICAL_DAYS = 45;
+/** Units sold per month that make an out-of-stock item urgent / important (same pace as the bot's alerts). */
+const OOS_HIGH_QTY = 30;
+const OOS_MID_QTY = 10;
+
 export function MonthlyReportView({ data }: { data: MonthReportData }) {
   const { t, locale } = useLanguage();
   const m = t.monthly;
   const money = (v: number) => `${formatMoney(v, locale)} ${t.common.sum}`;
   const signedMoney = (v: number) => signed(money(v), v);
-  const [changesTab, setChangesTab] = useState<"products" | "customers">("products");
 
   const monthName = (label: string) => {
     const [y, mo] = label.split("-").map(Number);
@@ -253,22 +390,66 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
 
   const moverColumns: Column<MoverRow>[] = [
     { header: m.name, render: (r) => r.name },
-    { header: m.curCol, right: true, render: (r) => money(r.cur) },
-    { header: m.prevCol, right: true, render: (r) => money(r.prev) },
+    { header: `${m.curCol}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.cur, locale) },
+    { header: `${m.prevCol}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.prev, locale) },
     {
       header: m.changeCol,
       right: true,
       render: (r) => (
-        <span className="inline-flex items-center gap-1.5">
-          <span className={r.change >= 0 ? "text-emerald-600" : "text-rose-600"}>{signedMoney(r.change)}</span>
+        <span className="inline-flex flex-col items-end gap-0.5 max-sm:items-start">
+          <span className={`font-semibold ${r.change >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+            {signed(formatMoney(r.change, locale), r.change)}
+          </span>
           <ChangeBadge value={r.changePct} />
         </span>
       ),
     },
   ];
 
-  const growers = changesTab === "products" ? data.productGrowers : data.customerGrowers;
-  const fallers = changesTab === "products" ? data.productFallers : data.customerFallers;
+  const changesHint = m.changesHint.replace("{from}", periodText(data.baseline));
+  const changeSections = [
+    { key: "customers", title: m.changesCustomersTitle, fell: data.customerFallers, grew: data.customerGrowers },
+    { key: "products", title: m.changesProductsTitle, fell: data.productFallers, grew: data.productGrowers },
+  ];
+
+  const debtGroups = (() => {
+    const critical = data.unpaidCustomers.filter(
+      (r) => r.debt > 0 && (r.debt >= DEBT_CRITICAL || (r.daysSincePayment ?? 0) > DEBT_CRITICAL_DAYS)
+    );
+    const warn = data.unpaidCustomers.filter((r) => r.debt > 0 && !critical.includes(r));
+    const none = data.unpaidCustomers.filter((r) => r.debt <= 0);
+    return [
+      {
+        tone: "rose" as const,
+        title: m.debtCritical,
+        note: m.debtCriticalNote.replace("{amount}", money(DEBT_CRITICAL)).replace("{days}", String(DEBT_CRITICAL_DAYS)),
+        rows: critical,
+      },
+      { tone: "amber" as const, title: m.debtWarn, rows: warn },
+      { tone: "slate" as const, title: m.debtNone, rows: none },
+    ];
+  })();
+
+  const oosGroups = [
+    {
+      tone: "rose" as const,
+      title: m.oosHigh,
+      note: m.oosHighNote.replace("{n}", String(OOS_HIGH_QTY)),
+      rows: data.outOfStockSold.filter((r) => r.prevQty >= OOS_HIGH_QTY),
+    },
+    {
+      tone: "amber" as const,
+      title: m.oosMid,
+      note: m.oosMidNote.replace("{min}", String(OOS_MID_QTY)).replace("{max}", String(OOS_HIGH_QTY - 1)),
+      rows: data.outOfStockSold.filter((r) => r.prevQty >= OOS_MID_QTY && r.prevQty < OOS_HIGH_QTY),
+    },
+    {
+      tone: "slate" as const,
+      title: m.oosLow,
+      note: m.oosLowNote.replace("{n}", String(OOS_MID_QTY)),
+      rows: data.outOfStockSold.filter((r) => r.prevQty < OOS_MID_QTY),
+    },
+  ];
 
   const dropped = cur.revenue < prev.revenue;
 
@@ -277,12 +458,6 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
     cur: d.cur === null ? null : fromMs(d.cur),
     prev: d.prev === null ? null : fromMs(d.prev),
   }));
-
-  const paretoSummary = (n: number, total: number, cum: number) =>
-    m.paretoSummary
-      .replace("{n}", formatNumber(n, locale))
-      .replace("{total}", formatNumber(total, locale))
-      .replace("{pct}", formatPercent(cum));
 
   return (
     <div className="space-y-6">
@@ -358,36 +533,22 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
         </ResponsiveContainer>
       </Card>
 
-      {/* 2. what changed */}
-      <Card
-        title={m.changesTitle}
-        action={
-          <div className="flex gap-1 rounded-full bg-surface p-1">
-            {(["products", "customers"] as const).map((k) => (
-              <button
-                key={k}
-                onClick={() => setChangesTab(k)}
-                className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  changesTab === k ? "bg-white text-ink-900 shadow-card" : "text-ink-500 hover:text-ink-900"
-                }`}
-              >
-                {k === "products" ? m.productsTab : m.customersTab}
-              </button>
-            ))}
+      {/* 2. what changed: customers and products, each on its own */}
+      {changeSections.map((sec) => (
+        <Card key={sec.key} title={sec.title}>
+          <p className="-mt-2 mb-4 text-xs text-ink-400">{changesHint}</p>
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <div className="min-w-0">
+              <h4 className="mb-2 text-sm font-semibold text-rose-600">{m.fell}</h4>
+              <DataTable rows={sec.fell} columns={moverColumns} emptyText={m.noDrop} rowKey={(r) => r.name} rowTitle={(r) => r.name} />
+            </div>
+            <div className="min-w-0">
+              <h4 className="mb-2 text-sm font-semibold text-emerald-600">{m.grew}</h4>
+              <DataTable rows={sec.grew} columns={moverColumns} emptyText={m.noDrop} rowKey={(r) => r.name} rowTitle={(r) => r.name} />
+            </div>
           </div>
-        }
-      >
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-          <div>
-            <h4 className="mb-2 text-sm font-semibold text-rose-600">{m.fell}</h4>
-            <DataTable key={`f-${changesTab}`} rows={fallers} columns={moverColumns} emptyText={m.noDrop} rowKey={(r) => r.name} />
-          </div>
-          <div>
-            <h4 className="mb-2 text-sm font-semibold text-emerald-600">{m.grew}</h4>
-            <DataTable key={`g-${changesTab}`} rows={growers} columns={moverColumns} emptyText={m.noDrop} rowKey={(r) => r.name} />
-          </div>
-        </div>
-      </Card>
+        </Card>
+      ))}
 
       {/* 3. why it changed */}
       <Card title={dropped ? m.whyDropTitle : m.whyGrowTitle}>
@@ -409,12 +570,12 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
             rowKey={(r) => r.id}
             columns={[
               { header: m.name, render: (r) => r.name },
-              { header: m.prevRevenue, right: true, render: (r) => money(r.prevRevenue) },
+              { header: `${m.prevRevenue}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.prevRevenue, locale) },
               { header: m.prevOrders, right: true, render: (r) => formatNumber(r.prevOrders, locale) },
               {
-                header: m.debt,
+                header: `${m.debt}, ${m.amountSum}`,
                 right: true,
-                render: (r) => (r.debt > 0 ? <span className="text-rose-600">{money(r.debt)}</span> : "—"),
+                render: (r) => (r.debt > 0 ? <span className="text-rose-600">{formatMoney(r.debt, locale)}</span> : "—"),
               },
             ]}
           />
@@ -427,7 +588,7 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
             rowKey={(r) => r.name}
             columns={[
               { header: m.name, render: (r) => r.name },
-              { header: m.prevRevenue, right: true, render: (r) => money(r.prevRevenue) },
+              { header: `${m.prevRevenue}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.prevRevenue, locale) },
               { header: m.prevQty, right: true, render: (r) => formatNumber(r.prevQty, locale) },
               {
                 header: m.stock,
@@ -439,81 +600,120 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
         </Card>
       </div>
 
-      {/* 5 + 6 */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Card title={`${m.unpaidTitle} (${data.unpaidCustomers.length})`}>
-          <p className="-mt-2 mb-3 text-xs text-ink-400">{periodArrow}</p>
-          <DataTable
-            rows={data.unpaidCustomers}
-            emptyText={m.noneGood}
-            rowKey={(r) => r.id}
-            columns={[
-              { header: m.name, render: (r) => r.name },
-              { header: m.prevPaid, right: true, render: (r) => money(r.prevPaid) },
-              {
-                header: m.debt,
-                right: true,
-                render: (r) => (r.debt > 0 ? <span className="font-semibold text-rose-600">{money(r.debt)}</span> : "—"),
-              },
-              { header: m.lastDemand, right: true, render: (r) => (r.lastDemandDate ? r.lastDemandDate.slice(0, 10) : "—") },
-            ]}
-          />
-        </Card>
-        <Card title={`${m.oosTitle} (${data.outOfStockSold.length})`}>
-          <p className="-mt-2 mb-3 text-xs text-ink-400">{periodArrow}</p>
-          <DataTable
-            rows={data.outOfStockSold}
-            emptyText={m.noneGood}
-            rowKey={(r) => r.name}
-            columns={[
-              { header: m.name, render: (r) => r.name },
-              { header: m.prevQty, right: true, render: (r) => formatNumber(r.prevQty, locale) },
-              { header: m.prevRevenue, right: true, render: (r) => money(r.prevRevenue) },
-              { header: m.curQty, right: true, render: (r) => formatNumber(r.curQty, locale) },
-            ]}
-          />
-        </Card>
-      </div>
+      {/* 5. stopped paying, grouped by what to do */}
+      <Card title={`${m.unpaidTitle} (${data.unpaidCustomers.length})`}>
+        <p className="-mt-2 text-xs text-ink-400">{periodArrow}</p>
+        <p className="mb-4 mt-1 text-sm text-ink-700">{m.unpaidHint}</p>
+        {data.unpaidCustomers.length === 0 ? (
+          <p className="py-6 text-center text-sm text-ink-400">{m.noneGood}</p>
+        ) : (
+          <div className="space-y-5">
+            {debtGroups.map((g) => (
+              <ActionGroup key={g.tone} tone={g.tone} title={g.title} note={g.note} count={g.rows.length}>
+                <DataTable
+                  rows={g.rows}
+                  emptyText={m.noneGood}
+                  rowKey={(r) => r.id}
+                  rowTitle={(r) => r.name}
+                  preview={g.tone === "slate" ? 5 : PREVIEW_ROWS}
+                  columns={[
+                    { header: m.name, render: (r) => r.name },
+                    {
+                      header: `${m.debt}, ${m.amountSum}`,
+                      right: true,
+                      render: (r) =>
+                        r.debt > 0 ? (
+                          <span className={`font-bold ${g.tone === "rose" ? "text-rose-600" : "text-amber-600"}`}>
+                            {formatMoney(r.debt, locale)}
+                          </span>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    { header: `${m.prevPaid}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.prevPaid, locale) },
+                    {
+                      header: m.lastPayment,
+                      right: true,
+                      render: (r) =>
+                        r.lastPaymentDate ? (
+                          <span className="inline-flex flex-col items-end max-sm:items-start">
+                            <span>{r.lastPaymentDate.slice(0, 10)}</span>
+                            {r.daysSincePayment !== null && (
+                              <span
+                                className={`text-xs ${
+                                  r.daysSincePayment > DEBT_CRITICAL_DAYS ? "font-semibold text-rose-600" : "text-ink-400"
+                                }`}
+                              >
+                                {m.daysAgo.replace("{n}", String(r.daysSincePayment))}
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                  ]}
+                />
+              </ActionGroup>
+            ))}
+          </div>
+        )}
+      </Card>
 
-      {/* 7. pareto */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        {(
-          [
-            { title: m.paretoProducts, rows: data.paretoProducts, total: data.productCount },
-            { title: m.paretoCustomers, rows: data.paretoCustomers, total: data.customerCount },
-          ] as const
-        ).map((p) => (
-          <Card key={p.title} title={`${m.paretoTitle}: ${p.title}`}>
-            {p.rows.length > 0 && (
-              <p className="-mt-2 mb-3 text-xs text-ink-500">
-                {paretoSummary(p.rows.length, p.total, p.rows[p.rows.length - 1].cumulative)}
-              </p>
-            )}
-            <DataTable
-              rows={[...p.rows]}
-              emptyText={t.common.noData}
-              rowKey={(r, i) => r.name + i}
-              minWidth={440}
-              columns={[
-                { header: m.name, render: (r) => r.name },
-                { header: m.revenue, right: true, render: (r) => money(r.revenue) },
-                { header: m.share, right: true, render: (r) => formatPercent(r.share) },
-                {
-                  header: m.cumulative,
-                  right: true,
-                  render: (r) => (
-                    <span className="inline-flex items-center gap-2">
-                      <span className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-surface sm:inline-block">
-                        <span className="block h-full rounded-full bg-brand-500" style={{ width: `${Math.min(100, r.cumulative * 100)}%` }} />
-                      </span>
-                      {formatPercent(r.cumulative)}
-                    </span>
-                  ),
-                },
-              ]}
-            />
-          </Card>
-        ))}
+      {/* 6. sold before, out of stock now, grouped by urgency */}
+      <Card title={`${m.oosTitle} (${data.outOfStockSold.length})`}>
+        <p className="-mt-2 text-xs text-ink-400">{periodArrow}</p>
+        <p className="mb-4 mt-1 text-sm text-ink-700">{m.oosHint}</p>
+        {data.outOfStockSold.length === 0 ? (
+          <p className="py-6 text-center text-sm text-ink-400">{m.noneGood}</p>
+        ) : (
+          <div className="space-y-5">
+            {oosGroups.map((g) => (
+              <ActionGroup key={g.tone} tone={g.tone} title={g.title} note={g.note} count={g.rows.length}>
+                <DataTable
+                  rows={g.rows}
+                  emptyText={m.noneGood}
+                  rowKey={(r) => r.name}
+                  rowTitle={(r) => r.name}
+                  preview={g.tone === "slate" ? 5 : PREVIEW_ROWS}
+                  columns={[
+                    { header: m.name, render: (r) => r.name },
+                    {
+                      header: m.oosSoldPrev,
+                      right: true,
+                      render: (r) => (
+                        <span className={`font-bold ${g.tone === "rose" ? "text-rose-600" : g.tone === "amber" ? "text-amber-600" : ""}`}>
+                          {formatNumber(r.prevQty, locale)}
+                        </span>
+                      ),
+                    },
+                    { header: `${m.oosRevenuePrev}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.prevRevenue, locale) },
+                    { header: m.oosSoldNow, right: true, render: (r) => formatNumber(r.curQty, locale) },
+                    {
+                      header: m.oosStockNow,
+                      right: true,
+                      render: (r) => (
+                        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-700">
+                          {formatNumber(r.stock, locale)}
+                        </span>
+                      ),
+                    },
+                  ]}
+                />
+              </ActionGroup>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {/* 7. ABC analysis */}
+      <div>
+        <h2 className="text-lg font-bold text-ink-900">{m.abcTitle}</h2>
+        <p className="mb-3 mt-1 text-sm text-ink-500">{m.abcHint}</p>
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <AbcCard title={m.abcProducts} rows={data.abcProducts} money={money} />
+          <AbcCard title={m.abcCustomers} rows={data.abcCustomers} money={money} />
+        </div>
       </div>
     </div>
   );

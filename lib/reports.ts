@@ -2497,6 +2497,10 @@ export interface UnpaidCustomerRow {
   prevPaid: number;
   debt: number;
   lastDemandDate: string | null;
+  /** Latest incoming payment in the comparison period (there is none in the current one, by definition). */
+  lastPaymentDate: string | null;
+  /** Whole days from that payment to today. */
+  daysSincePayment: number | null;
 }
 
 export interface OutOfStockSoldRow {
@@ -2507,11 +2511,14 @@ export interface OutOfStockSoldRow {
   stock: number;
 }
 
-export interface ParetoRow {
+export type AbcGroup = "A" | "B" | "C";
+
+export interface AbcRow {
   name: string;
   revenue: number;
   share: number;
   cumulative: number;
+  group: AbcGroup;
 }
 
 export interface MonthReportData {
@@ -2533,10 +2540,8 @@ export interface MonthReportData {
   lostProducts: LostProductRow[];
   unpaidCustomers: UnpaidCustomerRow[];
   outOfStockSold: OutOfStockSoldRow[];
-  paretoProducts: ParetoRow[];
-  paretoCustomers: ParetoRow[];
-  productCount: number;
-  customerCount: number;
+  abcProducts: AbcRow[];
+  abcCustomers: AbcRow[];
 }
 
 interface MoneyInRow {
@@ -2713,18 +2718,21 @@ function movers(cur: Map<string, number>, prev: Map<string, number>, nameOf: (k:
   };
 }
 
-function pareto(entries: [string, number][]): ParetoRow[] {
+/**
+ * Classic ABC split by revenue: A = the items that make up the first ~80% of revenue
+ * (the one crossing 80% included), B = the next ~15%, C = the remaining ~5%.
+ */
+function abcAnalysis(entries: [string, number][]): AbcRow[] {
   const positive = entries.filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
   const total = positive.reduce((s, [, v]) => s + v, 0);
-  const result: ParetoRow[] = [];
   let cumulative = 0;
-  for (const [name, revenue] of positive) {
-    if (cumulative >= 0.8) break; // include the item that crosses 80%, then stop
+  return positive.map(([name, revenue]) => {
+    const before = cumulative;
     const share = total > 0 ? revenue / total : 0;
     cumulative += share;
-    result.push({ name, revenue, share, cumulative });
-  }
-  return result;
+    const group: AbcGroup = before < 0.8 ? "A" : before < 0.95 ? "B" : "C";
+    return { name, revenue, share, cumulative, group };
+  });
 }
 
 function cumulative(perDay: number[]): number[] {
@@ -2735,7 +2743,7 @@ function cumulative(perDay: number[]): number[] {
 const MOVERS_LIMIT = 25;
 
 export function getMonthReport(mode: MonthReportMode): Promise<MonthReportData> {
-  return cached(`month-report:${mode}:${todayYmd()}`, () => getMonthReportImpl(mode));
+  return cached(`month-report:v2:${mode}:${todayYmd()}`, () => getMonthReportImpl(mode));
 }
 
 async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportData> {
@@ -2922,7 +2930,8 @@ async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportDat
     .sort((a, b) => b.prevRevenue - a.prevRevenue);
 
   // ----- paid last month, not this month -----
-  const paidBy = (rows: MoneyInRow[]) => {
+  const lastPaidAt = new Map<string, string>();
+  const paidBy = (rows: MoneyInRow[], trackLast = false) => {
     const m = new Map<string, number>();
     for (const p of rows) {
       const href = p.agent?.meta.href;
@@ -2931,11 +2940,13 @@ async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportDat
       const seg = segmentOf(id);
       if (seg === "supplier" || seg === "employee") continue;
       m.set(id, (m.get(id) ?? 0) + p.sum);
+      if (trackLast && p.moment > (lastPaidAt.get(id) ?? "")) lastPaidAt.set(id, p.moment);
     }
     return m;
   };
   const curPaid = paidBy(curMoney);
-  const prevPaid = paidBy(prevMoney);
+  const prevPaid = paidBy(prevMoney, true);
+  const todayMs = Date.parse(`${today}T00:00:00Z`);
   const unpaidCustomers: UnpaidCustomerRow[] = [...prevPaid.entries()]
     .filter(([id, sum]) => sum > 0 && !curPaid.has(id))
     .map(([id, sum]) => ({
@@ -2944,6 +2955,10 @@ async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportDat
       prevPaid: sum,
       debt: debtOf(id),
       lastDemandDate: balanceById.get(id)?.lastDemandDate ?? null,
+      lastPaymentDate: lastPaidAt.get(id) ?? null,
+      daysSincePayment: lastPaidAt.has(id)
+        ? Math.max(0, Math.round((todayMs - Date.parse(`${dayOf(lastPaidAt.get(id)!)}T00:00:00Z`)) / 86_400_000))
+        : null,
     }))
     .sort((a, b) => b.debt - a.debt || b.prevPaid - a.prevPaid);
 
@@ -2987,9 +3002,7 @@ async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportDat
     lostProducts,
     unpaidCustomers,
     outOfStockSold,
-    paretoProducts: pareto([...curProducts.entries()].map(([k, v]) => [k, v.revenue])),
-    paretoCustomers: pareto([...curCustomers.entries()].map(([k, v]) => [nameOfCustomer(k), v.revenue])),
-    productCount: [...curProducts.values()].filter((v) => v.revenue > 0).length,
-    customerCount: [...curCustomers.values()].filter((v) => v.revenue > 0).length,
+    abcProducts: abcAnalysis([...curProducts.entries()].map(([k, v]) => [k, v.revenue])),
+    abcCustomers: abcAnalysis([...curCustomers.entries()].map(([k, v]) => [nameOfCustomer(k), v.revenue])),
   };
 }
