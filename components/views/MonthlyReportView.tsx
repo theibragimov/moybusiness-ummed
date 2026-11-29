@@ -528,6 +528,7 @@ function LensCard({ lens, dropped, money }: { lens: DropLens; dropped: boolean; 
     customersLess: m.causeCustomersLess,
     customersMore: m.causeCustomersMore,
     newCustomers: m.causeNewCustomers,
+    returningCustomers: m.causeReturningCustomers,
     outOfStock: m.causeOutOfStock,
     volume: m.causeVolume,
     price: m.causePrice,

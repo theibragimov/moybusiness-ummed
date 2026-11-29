@@ -85,6 +85,7 @@ interface CounterpartyReportRow {
   demandsCount: number;
   demandsSum: number;
   averageReceipt: number;
+  firstDemandDate?: string | null;
   lastDemandDate: string | null;
   balance: number;
 }
@@ -734,6 +735,8 @@ export interface CounterpartyRow {
   demandsCount: number;
   demandsSum: number;
   averageReceipt: number;
+  /** Date of the customer's very first shipment ever — tells a brand-new customer from one coming back. */
+  firstDemandDate: string | null;
   lastDemandDate: string | null;
   balance: number;
   segment: CounterpartySegment;
@@ -805,6 +808,7 @@ async function getCounterpartiesImpl(): Promise<CounterpartyRow[]> {
     demandsCount: r.demandsCount,
     demandsSum: r.demandsSum,
     averageReceipt: r.averageReceipt,
+    firstDemandDate: r.firstDemandDate ?? null,
     lastDemandDate: r.lastDemandDate,
     balance: r.balance,
     segment: meta.get(r.counterparty.id)?.segment ?? "customer",
@@ -2449,6 +2453,7 @@ export interface DropCause {
     | "customersLess"
     | "customersMore"
     | "newCustomers"
+    | "returningCustomers"
     | "outOfStock"
     | "volume"
     | "price"
@@ -2800,16 +2805,37 @@ async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportDat
 
   // ----- why it changed: three independent views, each summing to its own total change -----
   const customerLens: DropLens = (() => {
-    const c: Record<"lostCustomers" | "customersLess" | "customersMore" | "newCustomers", { amount: number; count: number }> = {
+    const c: Record<
+      "lostCustomers" | "customersLess" | "customersMore" | "newCustomers" | "returningCustomers",
+      { amount: number; count: number }
+    > = {
       lostCustomers: { amount: 0, count: 0 },
       customersLess: { amount: 0, count: 0 },
       customersMore: { amount: 0, count: 0 },
       newCustomers: { amount: 0, count: 0 },
+      returningCustomers: { amount: 0, count: 0 },
     };
     for (const id of new Set([...curCustomers.keys(), ...prevCustomers.keys()])) {
       const a = curCustomers.get(id)?.revenue ?? 0;
       const b = prevCustomers.get(id)?.revenue ?? 0;
-      const key = b > 0 && a === 0 ? "lostCustomers" : b === 0 && a > 0 ? "newCustomers" : a < b ? "customersLess" : a > b ? "customersMore" : null;
+      // Bought now but not in the comparison period: brand-new only if their very first
+      // shipment ever falls inside the current period; otherwise they're coming back.
+      const isFirstPurchaseNow = () => {
+        const first = balanceById.get(id)?.firstDemandDate;
+        return first != null && dayOf(first) >= current.start;
+      };
+      const key =
+        b > 0 && a === 0
+          ? "lostCustomers"
+          : b === 0 && a > 0
+            ? isFirstPurchaseNow()
+              ? "newCustomers"
+              : "returningCustomers"
+            : a < b
+              ? "customersLess"
+              : a > b
+                ? "customersMore"
+                : null;
       if (!key) continue;
       c[key].amount += a - b;
       c[key].count += 1;
