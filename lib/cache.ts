@@ -24,6 +24,15 @@ export function cached<T>(
   return unstable_cache(fn, [key], { revalidate: revalidateSeconds, tags: [CACHE_TAG] })();
 }
 
+/**
+ * For data that never changes once written (e.g. a finished month's profit
+ * report). Kept under a separate tag, so the Refresh button doesn't throw it
+ * away and force minutes of slow MoySklad re-fetching.
+ */
+export function cachedStable<T>(key: string, fn: () => Promise<T>, revalidateSeconds: number): Promise<T> {
+  return unstable_cache(fn, [key], { revalidate: revalidateSeconds, tags: ["moysklad-stable"] })();
+}
+
 export function bumpCacheEpoch() {
   updateTag(CACHE_TAG); // server actions only — expires the entries immediately
 }
