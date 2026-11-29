@@ -17,6 +17,10 @@ declare global {
 export function CacheWarmer() {
   useEffect(() => {
     if (typeof window === "undefined" || window.__msWarmed) return;
+    // Only from the dashboard. Elsewhere (e.g. the monthly report) the page's
+    // own slow MoySklad requests would be queued behind the warm-up and could
+    // run past the function time limit.
+    if (window.location.pathname !== "/") return;
     window.__msWarmed = true;
     const warm = () => warmAllData().catch(() => {});
     const timer = setTimeout(() => {
