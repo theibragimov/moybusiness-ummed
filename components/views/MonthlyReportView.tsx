@@ -18,7 +18,8 @@ import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, X
 import { useLanguage } from "@/lib/i18n/context";
 import { formatMoney, formatNumber, formatPercent, fromMs } from "@/lib/format";
 import { Card } from "@/components/Card";
-import type { AbcGroup, AbcRow, DropCause, DropLens, MonthPeriod, MonthReportData, MoverRow } from "@/lib/reports";
+import type { AbcGroup, AbcRow, LostStatus, MonthPeriod, MonthReportData, MoverRow } from "@/lib/reports";
+import { WhySection } from "./MonthlyWhy";
 
 const PREVIEW_ROWS = 10;
 
@@ -182,9 +183,10 @@ function DataTable<T>({
   );
 }
 
-type Tone = "rose" | "amber" | "slate";
+type Tone = "rose" | "amber" | "slate" | "emerald";
 
 const TONE: Record<Tone, { bar: string; chip: string; row: string; dot: string }> = {
+  emerald: { bar: "border-emerald-500 bg-emerald-50", chip: "bg-emerald-500 text-white", row: "", dot: "bg-emerald-500" },
   rose: { bar: "border-rose-500 bg-rose-50", chip: "bg-rose-500 text-white", row: "", dot: "bg-rose-500" },
   amber: { bar: "border-amber-500 bg-amber-50", chip: "bg-amber-500 text-white", row: "", dot: "bg-amber-500" },
   slate: { bar: "border-slate-300 bg-slate-50", chip: "bg-slate-400 text-white", row: "", dot: "bg-slate-400" },
@@ -451,7 +453,12 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
     },
   ];
 
-  const dropped = cur.revenue < prev.revenue;
+  const lostGroups: { status: LostStatus; tone: Tone; title: string; note?: string; rows: MonthReportData["lostCustomers"] }[] = [
+    { status: "late", tone: "rose", title: m.lostLate, note: m.lostLateNote },
+    { status: "rare", tone: "amber", title: m.lostRare, note: m.lostRareNote },
+    { status: "notDue", tone: "slate", title: m.lostNotDue, note: m.lostNotDueNote },
+    { status: "back", tone: "emerald", title: m.lostBack },
+  ].map((g) => ({ ...(g as { status: LostStatus; tone: Tone; title: string; note?: string }), rows: data.lostCustomers.filter((r) => r.status === g.status) }));
 
   const chartData = data.daily.map((d) => ({
     day: d.day,
@@ -551,35 +558,58 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
       ))}
 
       {/* 3. why it changed */}
-      <Card title={dropped ? m.whyDropTitle : m.whyGrowTitle}>
-        <p className="-mt-2 mb-4 text-xs text-ink-400">{m.whyHint}</p>
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          {data.lenses.map((lens) => (
-            <LensCard key={lens.key} lens={lens} dropped={dropped} money={signedMoney} />
-          ))}
-        </div>
-      </Card>
+      <WhySection
+        lenses={data.lenses}
+        lostCustomers={data.lostCustomers}
+        prevRevenue={prev.revenue}
+        curRevenue={cur.revenue}
+        periodArrow={periodArrow}
+        reactivateMonths={data.rules.reactivateMonths}
+        money={signedMoney}
+      />
+
+      {/* 3b. customer lists to act on */}
+      <CustomerLists data={data} periodLabel={periodText(data.current)} />
 
       {/* 4. last month but not this month */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Card title={`${m.lostCustomersTitle} (${data.lostCustomers.length})`}>
-          <p className="-mt-2 mb-3 text-xs text-ink-400">{periodArrow}</p>
-          <DataTable
-            rows={data.lostCustomers}
-            emptyText={m.noneGood}
-            rowKey={(r) => r.id}
-            columns={[
-              { header: m.name, render: (r) => r.name },
-              { header: `${m.prevRevenue}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.prevRevenue, locale) },
-              { header: m.prevOrders, right: true, render: (r) => formatNumber(r.prevOrders, locale) },
-              {
-                header: `${m.debt}, ${m.amountSum}`,
-                right: true,
-                render: (r) => (r.debt > 0 ? <span className="text-rose-600">{formatMoney(r.debt, locale)}</span> : "—"),
-              },
-            ]}
-          />
-        </Card>
+      <Card title={`${m.lostCustomersTitle} (${data.lostCustomers.length})`}>
+        <p className="-mt-2 text-xs text-ink-400">{periodArrow}</p>
+        <p className="mb-4 mt-1 text-sm text-ink-700">{m.lostHint}</p>
+        {data.lostCustomers.length === 0 ? (
+          <p className="py-6 text-center text-sm text-ink-400">{m.noneGood}</p>
+        ) : (
+          <div className="space-y-5">
+            {lostGroups.map((g) => (
+              <ActionGroup key={g.status} tone={g.tone} title={g.title} note={g.note} count={g.rows.length}>
+                <DataTable
+                  rows={g.rows}
+                  emptyText={m.noneGood}
+                  rowKey={(r) => r.id}
+                  rowTitle={(r) => r.name}
+                  preview={g.status === "late" ? PREVIEW_ROWS : 5}
+                  columns={[
+                    { header: m.name, render: (r) => r.name },
+                    { header: `${m.prevRevenue}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.prevRevenue, locale) },
+                    { header: m.usualInterval, right: true, render: (r) => (r.cycleDays ? m.everyNDays.replace("{n}", String(r.cycleDays)) : "—") },
+                    {
+                      header: m.lastPurchase,
+                      right: true,
+                      render: (r) => <DateAgo date={r.lastPurchase} days={r.daysSince} alert={g.status === "late"} />,
+                    },
+                    {
+                      header: `${m.debt}, ${m.amountSum}`,
+                      right: true,
+                      render: (r) => (r.debt > 0 ? <span className="text-rose-600">{formatMoney(r.debt, locale)}</span> : "—"),
+                    },
+                  ]}
+                />
+              </ActionGroup>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      <div>
         <Card title={`${m.lostProductsTitle} (${data.lostProducts.length})`}>
           <p className="-mt-2 mb-3 text-xs text-ink-400">{periodArrow}</p>
           <DataTable
@@ -719,73 +749,257 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
   );
 }
 
-function LensCard({ lens, dropped, money }: { lens: DropLens; dropped: boolean; money: (v: number) => string }) {
+function DateAgo({ date, days, alert = false }: { date: string | null; days: number | null; alert?: boolean }) {
+  const { t } = useLanguage();
+  if (!date) return <>—</>;
+  return (
+    <span className="inline-flex flex-col items-end max-sm:items-start">
+      <span>{date.slice(0, 10)}</span>
+      {days !== null && (
+        <span className={`text-xs ${alert ? "font-semibold text-rose-600" : "text-ink-400"}`}>
+          {t.monthly.daysAgo.replace("{n}", String(days))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+type ListKey = "new" | "reactivated" | "regularBuy" | "regularPay" | "fullPrice";
+
+const LIST_TONE: Record<ListKey, { on: string; dot: string }> = {
+  new: { on: "bg-emerald-500 text-white ring-emerald-500", dot: "bg-emerald-500" },
+  reactivated: { on: "bg-brand-500 text-white ring-brand-500", dot: "bg-brand-500" },
+  regularBuy: { on: "bg-amber-500 text-white ring-amber-500", dot: "bg-amber-500" },
+  regularPay: { on: "bg-amber-500 text-white ring-amber-500", dot: "bg-amber-500" },
+  fullPrice: { on: "bg-rose-500 text-white ring-rose-500", dot: "bg-rose-500" },
+};
+
+/** The customer lists asked for most often, one tab each, with the rule behind each list spelled out. */
+function CustomerLists({ data, periodLabel }: { data: MonthReportData; periodLabel: string }) {
   const { t, locale } = useLanguage();
   const m = t.monthly;
-  const title = lens.key === "customers" ? m.lensCustomers : lens.key === "products" ? m.lensProducts : m.lensOrders;
-  const label: Record<DropCause["key"], string> = {
-    lostCustomers: m.causeLostCustomers,
-    customersLess: m.causeCustomersLess,
-    customersMore: m.causeCustomersMore,
-    newCustomers: m.causeNewCustomers,
-    returningCustomers: m.causeReturningCustomers,
-    outOfStock: m.causeOutOfStock,
-    volume: m.causeVolume,
-    price: m.causePrice,
-    newProducts: m.causeNewProducts,
-    fewerOrders: m.causeFewerOrders,
-    avgCheck: m.causeAvgCheck,
-  };
-  // Causes pushing in the direction of the overall change come first; their share is of that direction's total.
-  const main = lens.causes.filter((c) => (dropped ? c.amount < 0 : c.amount > 0));
-  const offset = lens.causes.filter((c) => (dropped ? c.amount > 0 : c.amount < 0));
-  const mainTotal = main.reduce((s, c) => s + Math.abs(c.amount), 0);
-  main.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
-  offset.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+  const [tab, setTab] = useState<ListKey>("fullPrice");
+  const r = data.rules;
+  const fmt = (v: number) => formatMoney(v, locale);
+  const n = (v: number) => formatNumber(v, locale);
+  const sum = <T,>(rows: T[], f: (x: T) => number) => rows.reduce((s, x) => s + f(x), 0);
+  const fill = (tpl: string) =>
+    tpl
+      .replace("{months}", String(r.regularMonths))
+      .replace("{min}", String(r.regularMin))
+      .replace("{n}", String(r.reactivateMonths))
+      .replace("{days}", String(r.fullPriceDays))
+      .replace("{period}", periodLabel);
+  const debtCol = <T extends { debt: number }>(): Column<T> => ({
+    header: `${m.debt}, ${m.amountSum}`,
+    right: true,
+    render: (x) => (x.debt > 0 ? <span className="font-semibold text-rose-600">{fmt(x.debt)}</span> : "—"),
+  });
 
-  const countText = (c: DropCause) =>
-    c.key === "avgCheck" || c.count === 0 ? "" : ` · ${formatNumber(Math.abs(c.count), locale)} ${m.countSuffix}`;
+  const tabs: { key: ListKey; title: string; count: number; total: number; totalLabel: string }[] = [
+    {
+      key: "fullPrice",
+      title: m.listFullPrice,
+      count: data.fullPriceUnpaid.length,
+      total: sum(data.fullPriceUnpaid, (x) => x.due),
+      totalLabel: m.listTotalDue,
+    },
+    {
+      key: "regularPay",
+      title: m.listRegularPay,
+      count: data.regularPayersSkipped.length,
+      total: sum(data.regularPayersSkipped, (x) => x.avgMonthly),
+      totalLabel: m.listTotalAvgPay,
+    },
+    {
+      key: "regularBuy",
+      title: m.listRegularBuy,
+      count: data.regularBuyersSkipped.length,
+      total: sum(data.regularBuyersSkipped, (x) => x.avgMonthly),
+      totalLabel: m.listTotalAvgBuy,
+    },
+    {
+      key: "new",
+      title: m.listNew,
+      count: data.newCustomers.length,
+      total: sum(data.newCustomers, (x) => x.revenue),
+      totalLabel: m.listTotalRevenue,
+    },
+    {
+      key: "reactivated",
+      title: m.listReactivated.replace("{n}", String(r.reactivateMonths)),
+      count: data.reactivatedCustomers.length,
+      total: sum(data.reactivatedCustomers, (x) => x.revenue),
+      totalLabel: m.listTotalRevenue,
+    },
+  ];
+  const active = tabs.find((x) => x.key === tab)!;
+  const hint: Record<ListKey, string> = {
+    new: m.listNewHint,
+    reactivated: m.listReactivatedHint,
+    regularBuy: m.listRegularBuyHint,
+    regularPay: m.listRegularPayHint,
+    fullPrice: m.listFullPriceHint,
+  };
 
   return (
-    <div className="rounded-3xl bg-surface p-4">
-      <div className="mb-3 flex items-baseline justify-between gap-2">
-        <h4 className="text-sm font-bold text-ink-900">{title}</h4>
-        <span className={`text-sm font-semibold ${lens.total < 0 ? "text-rose-600" : "text-emerald-600"}`}>{money(lens.total)}</span>
-      </div>
-      <ul className="space-y-3">
-        {main.map((c) => {
-          const share = mainTotal > 0 ? Math.abs(c.amount) / mainTotal : 0;
-          return (
-            <li key={c.key}>
-              <div className="flex items-start justify-between gap-2 text-xs">
-                <span className="text-ink-700">
-                  {label[c.key]}
-                  <span className="text-ink-400">{countText(c)}</span>
+    <section className="overflow-hidden rounded-3xl bg-white shadow-card">
+      <header className="border-b border-surface px-5 py-5 sm:px-6">
+        <h3 className="text-lg font-bold text-ink-900">{m.listsTitle}</h3>
+        <p className="mt-1 text-xs text-ink-500">{m.listsHint}</p>
+        <div className="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-5">
+          {tabs.map((x) => {
+            const on = x.key === tab;
+            return (
+              <button
+                key={x.key}
+                type="button"
+                onClick={() => setTab(x.key)}
+                aria-pressed={on}
+                className={`min-w-0 rounded-2xl p-3 text-left ring-1 transition ${
+                  on ? LIST_TONE[x.key].on : "bg-surface text-ink-900 ring-transparent hover:ring-slate-200"
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  {!on && <span className={`h-2 w-2 shrink-0 rounded-full ${LIST_TONE[x.key].dot}`} />}
+                  <span className="text-xs font-semibold leading-tight">{x.title}</span>
                 </span>
-                <span className="shrink-0 font-semibold text-ink-900">{formatPercent(share)}</span>
-              </div>
-              <div className="mt-1 flex items-center gap-2">
-                <div className="h-2 flex-1 overflow-hidden rounded-full bg-white">
-                  <div
-                    className={`h-full rounded-full ${dropped ? "bg-rose-500" : "bg-emerald-500"}`}
-                    style={{ width: `${Math.max(2, share * 100)}%` }}
-                  />
-                </div>
-                <span className={`shrink-0 text-xs ${dropped ? "text-rose-600" : "text-emerald-600"}`}>{money(c.amount)}</span>
-              </div>
-            </li>
-          );
-        })}
-        {offset.map((c) => (
-          <li key={c.key} className="flex items-start justify-between gap-2 text-xs text-ink-500">
-            <span>
-              {label[c.key]}
-              <span className="text-ink-400">{countText(c)}</span>
-            </span>
-            <span className={`shrink-0 ${c.amount < 0 ? "text-rose-600" : "text-emerald-600"}`}>{money(c.amount)}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
+                <span className="mt-1.5 block text-xl font-bold sm:mt-2 sm:text-2xl">{n(x.count)}</span>
+                <span className={`block truncate text-xs ${on ? "text-white/85" : "text-ink-500"}`}>
+                  {x.totalLabel}: {fmt(x.total)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      <div className="p-4 sm:p-6">
+        <div className="mb-4 rounded-2xl bg-surface px-4 py-3">
+          <p className="text-sm font-bold text-ink-900">{active.title}</p>
+          <p className="mt-0.5 text-xs leading-snug text-ink-500">{fill(hint[tab])}</p>
+        </div>
+
+        {tab === "new" && (
+          <DataTable
+            rows={data.newCustomers}
+            emptyText={m.noneYet}
+            rowKey={(x) => x.id}
+            rowTitle={(x) => x.name}
+            columns={[
+              { header: m.name, render: (x) => x.name },
+              { header: m.firstPurchase, right: true, render: (x) => x.firstDate ?? "—" },
+              { header: `${m.revenue}, ${m.amountSum}`, right: true, render: (x) => fmt(x.revenue) },
+              { header: m.prevOrders, right: true, render: (x) => n(x.orders) },
+              { header: `${m.paidCol}, ${m.amountSum}`, right: true, render: (x) => (x.paid > 0 ? fmt(x.paid) : "—") },
+              debtCol(),
+            ]}
+          />
+        )}
+
+        {tab === "reactivated" && (
+          <DataTable
+            rows={data.reactivatedCustomers}
+            emptyText={m.noneYet}
+            rowKey={(x) => x.id}
+            rowTitle={(x) => x.name}
+            columns={[
+              { header: m.name, render: (x) => x.name },
+              {
+                header: m.prevPurchase,
+                right: true,
+                render: (x) => (x.lastBefore ? `≈ ${x.lastBefore}` : m.overYear),
+              },
+              { header: m.gapCol, right: true, render: (x) => (x.gapDays !== null ? m.nDays.replace("{n}", n(x.gapDays)) : "365+") },
+              { header: `${m.revenue}, ${m.amountSum}`, right: true, render: (x) => fmt(x.revenue) },
+              { header: m.prevOrders, right: true, render: (x) => n(x.orders) },
+              debtCol(),
+            ]}
+          />
+        )}
+
+        {tab === "regularBuy" && (
+          <DataTable
+            rows={data.regularBuyersSkipped}
+            emptyText={m.noneGood}
+            rowKey={(x) => x.id}
+            rowTitle={(x) => x.name}
+            columns={[
+              { header: m.name, render: (x) => x.name },
+              { header: m.monthsCol, right: true, render: (x) => <MonthsBadge n={x.months} of={r.regularMonths} /> },
+              { header: `${m.avgMonthlyBuy}, ${m.amountSum}`, right: true, render: (x) => fmt(x.avgMonthly) },
+              { header: m.usualInterval, right: true, render: (x) => (x.cycleDays ? m.everyNDays.replace("{n}", String(x.cycleDays)) : "—") },
+              {
+                header: m.lastPurchase,
+                right: true,
+                render: (x) => (
+                  <DateAgo date={x.lastDate} days={x.daysSince} alert={x.cycleDays !== null && (x.daysSince ?? 0) > x.cycleDays + 7} />
+                ),
+              },
+              debtCol(),
+            ]}
+          />
+        )}
+
+        {tab === "regularPay" && (
+          <DataTable
+            rows={data.regularPayersSkipped}
+            emptyText={m.noneGood}
+            rowKey={(x) => x.id}
+            rowTitle={(x) => x.name}
+            columns={[
+              { header: m.name, render: (x) => x.name },
+              { header: m.monthsCol, right: true, render: (x) => <MonthsBadge n={x.months} of={r.regularMonths} /> },
+              { header: `${m.avgMonthlyPay}, ${m.amountSum}`, right: true, render: (x) => fmt(x.avgMonthly) },
+              { header: m.lastPayment, right: true, render: (x) => <DateAgo date={x.lastDate} days={x.daysSince} alert={(x.daysSince ?? 0) > 45} /> },
+              debtCol(),
+            ]}
+          />
+        )}
+
+        {tab === "fullPrice" && (
+          <DataTable
+            rows={data.fullPriceUnpaid}
+            emptyText={m.noneGood}
+            rowKey={(x) => x.demandId}
+            rowTitle={(x) => x.customerName}
+            columns={[
+              {
+                header: m.customerCol,
+                render: (x) => (
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="truncate">{x.customerName}</span>
+                    <span className="shrink-0 text-xs font-normal text-ink-400">№{x.number}</span>
+                  </span>
+                ),
+              },
+              {
+                header: m.shipDate,
+                right: true,
+                render: (x) => <DateAgo date={x.date} days={x.days} alert={x.days > 14} />,
+              },
+              { header: `${m.docSum}, ${m.amountSum}`, right: true, render: (x) => fmt(x.sum) },
+              { header: `${m.paidCol}, ${m.amountSum}`, right: true, render: (x) => (x.paid > 0 ? fmt(x.paid) : "—") },
+              {
+                header: `${m.dueCol}, ${m.amountSum}`,
+                right: true,
+                render: (x) => <span className="font-bold text-rose-600">{fmt(x.due)}</span>,
+              },
+              { header: m.priceTypeCol, right: true, render: (x) => <span className="text-xs text-ink-500">{x.priceType}</span> },
+            ]}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+
+function MonthsBadge({ n, of }: { n: number; of: number }) {
+  return (
+    <span
+      className={`rounded-full px-2 py-0.5 text-xs font-bold ${n >= of ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}
+    >
+      {n}/{of}
+    </span>
   );
 }
