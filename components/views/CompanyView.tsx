@@ -26,7 +26,7 @@ import { StatCard } from "@/components/StatCard";
 import { PeriodPicker } from "@/components/PeriodPicker";
 import type { DebtsData, CompanyHealth, NetProfitData } from "@/lib/reports";
 
-function CashSection({ health, totalDebtByUs }: { health: CompanyHealth; totalDebtByUs: number }) {
+export function CashSection({ health, totalDebtByUs }: { health: CompanyHealth; totalDebtByUs: number }) {
   const { t, locale } = useLanguage();
   const moneyRaw = (v: number) => `${formatMoney(v, locale)} ${t.common.sum}`;
 
@@ -61,7 +61,7 @@ function CashSection({ health, totalDebtByUs }: { health: CompanyHealth; totalDe
   );
 }
 
-function NetProfitSection({ data }: { data: NetProfitData }) {
+export function NetProfitSection({ data }: { data: NetProfitData }) {
   const { t, locale } = useLanguage();
   const moneyRaw = (v: number) => `${formatMoney(v, locale)} ${t.common.sum}`;
 
@@ -123,7 +123,7 @@ const VERDICT_STYLE = {
   bad: { bg: "bg-rose-50", text: "text-rose-700", icon: CircleX },
 } as const;
 
-function HealthSection({
+export function HealthSection({
   health,
   totalDebtToUs,
   totalDebtByUs,
@@ -275,29 +275,30 @@ function HealthSection({
   );
 }
 
-export function CompanyView({
-  data,
-  health,
-  netProfit,
-}: {
-  data: DebtsData;
-  health: CompanyHealth;
-  netProfit: NetProfitData;
-}) {
+export function CompanyHeader() {
   const { t } = useLanguage();
-
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-ink-900">{t.company.title}</h1>
-        <p className="mt-1 text-sm text-ink-500">{t.company.subtitle}</p>
+    <div>
+      <h1 className="text-2xl font-bold tracking-tight text-ink-900">{t.company.title}</h1>
+      <p className="mt-1 text-sm text-ink-500">{t.company.subtitle}</p>
+    </div>
+  );
+}
+
+/** Placeholder for one section while its MoySklad data is still loading. */
+export function SectionSkeleton({ cards = 4, tall = false }: { cards?: number; tall?: boolean }) {
+  return (
+    <div className="animate-pulse space-y-3">
+      <div className="space-y-2">
+        <div className="h-6 w-48 rounded-full bg-white/70" />
+        <div className="h-4 w-72 rounded-full bg-white/50" />
       </div>
-
-      <CashSection health={health} totalDebtByUs={data.totalDebtByUs} />
-
-      <NetProfitSection data={netProfit} />
-
-      <HealthSection health={health} totalDebtToUs={data.totalDebtToUs} totalDebtByUs={data.totalDebtByUs} />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {Array.from({ length: cards }).map((_, i) => (
+          <div key={i} className="h-28 rounded-3xl bg-white shadow-card" />
+        ))}
+      </div>
+      {tall && <div className="h-64 rounded-3xl bg-white shadow-card" />}
     </div>
   );
 }

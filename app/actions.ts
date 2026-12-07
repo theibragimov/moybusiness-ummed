@@ -48,7 +48,7 @@ export async function warmAllData() {
     getDebtsData(),
     getNetProfitData(from, to),
     getCustomerAbc(from, to),
-    getMonthReport("cur"),
+    getMonthReport(),
   ]);
 }
 

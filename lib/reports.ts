@@ -76,8 +76,95 @@ interface ProfitByProductRow {
   sellQuantity: number;
   sellSum: number;
   sellCostSum: number;
+  /** Returns from buyers in the period, at the price they were sold and at their cost. */
+  returnQuantity?: number;
+  returnSum?: number;
+  returnCostSum?: number;
+  /** MoySklad's own (sellSum - sellCostSum) - (returnSum - returnCostSum). */
   profit: number;
   margin: number;
+}
+
+export interface ProfitItem {
+  name: string;
+  qty: number;
+  sales: number;
+  cost: number;
+}
+
+/**
+ * Gross profit of a profit-by-product report, worked out step by step so every figure on screen
+ * adds up: returned goods come off both the sales and the cost, exactly as MoySklad's own
+ * `profit` does. Using the gross sales with the return-adjusted profit (as before) put the two
+ * on different bases and understated the margin.
+ */
+export interface ProfitBreakdown {
+  /** Shipped to buyers, at the selling price. */
+  grossSales: number;
+  /** Came back from buyers, at the price they were sold. */
+  returns: number;
+  /** grossSales - returns. The "Savdo (tushum)" figure. */
+  revenue: number;
+  /** Purchase cost of what was shipped. */
+  grossCost: number;
+  /** Purchase cost of what came back (it is back in stock, so it is not a cost). */
+  returnsCost: number;
+  /** grossCost - returnsCost. */
+  cogs: number;
+  /** revenue - cogs. */
+  profit: number;
+  /** profit / revenue. */
+  margin: number;
+  /** Sold with no purchase cost in MoySklad: the whole price shows up as profit. */
+  noCost: { count: number; sales: number; items: ProfitItem[] };
+  /** Sold for less than their purchase cost. */
+  belowCost: { count: number; loss: number; items: ProfitItem[] };
+}
+
+const PROFIT_ITEMS_LIMIT = 50;
+
+export function profitBreakdown(rows: ProfitByProductRow[]): ProfitBreakdown {
+  let grossSales = 0;
+  let returns = 0;
+  let grossCost = 0;
+  let returnsCost = 0;
+  const noCost: ProfitItem[] = [];
+  const belowCost: ProfitItem[] = [];
+  for (const r of rows) {
+    grossSales += r.sellSum;
+    returns += r.returnSum ?? 0;
+    grossCost += r.sellCostSum;
+    returnsCost += r.returnCostSum ?? 0;
+    if (r.sellSum <= 0) continue;
+    const item = { name: r.assortment.name, qty: r.sellQuantity, sales: r.sellSum, cost: r.sellCostSum };
+    if (r.sellCostSum <= 0) noCost.push(item);
+    else if (r.sellCostSum > r.sellSum) belowCost.push(item);
+  }
+  const revenue = grossSales - returns;
+  const cogs = grossCost - returnsCost;
+  const profit = revenue - cogs;
+  noCost.sort((a, b) => b.sales - a.sales);
+  belowCost.sort((a, b) => b.cost - b.sales - (a.cost - a.sales));
+  return {
+    grossSales,
+    returns,
+    revenue,
+    grossCost,
+    returnsCost,
+    cogs,
+    profit,
+    margin: revenue > 0 ? profit / revenue : 0,
+    noCost: {
+      count: noCost.length,
+      sales: noCost.reduce((t, i) => t + i.sales, 0),
+      items: noCost.slice(0, PROFIT_ITEMS_LIMIT),
+    },
+    belowCost: {
+      count: belowCost.length,
+      loss: belowCost.reduce((t, i) => t + i.cost - i.sales, 0),
+      items: belowCost.slice(0, PROFIT_ITEMS_LIMIT),
+    },
+  };
 }
 
 interface CounterpartyReportRow {
@@ -195,8 +282,8 @@ export function getDashboardMonthPL(index: number): Promise<MonthlyPLRow> {
   if (!m) return Promise.reject(new Error("invalid month"));
   const build = () => buildMonthPL(m);
   return m.end < todayYmd()
-    ? cachedStable(`month-pl:${m.label}`, build, CLOSED_MONTH_TTL_SECONDS)
-    : cached(`month-pl:${m.label}`, build);
+    ? cachedStable(`month-pl:v2:${m.label}`, build, CLOSED_MONTH_TTL_SECONDS)
+    : cached(`month-pl:v2:${m.label}`, build);
 }
 
 async function buildMonthPL(m: MonthRange): Promise<MonthlyPLRow> {
@@ -215,9 +302,7 @@ async function buildMonthPL(m: MonthRange): Promise<MonthlyPLRow> {
     byCategory.set(cat, (byCategory.get(cat) ?? 0) + r.sum);
   }
 
-  const revenue = profitRows.reduce((s, r) => s + r.sellSum, 0);
-  const cogs = profitRows.reduce((s, r) => s + r.sellCostSum, 0);
-  const grossProfit = profitRows.reduce((s, r) => s + r.profit, 0);
+  const { revenue, cogs, profit: grossProfit } = profitBreakdown(profitRows);
   return {
     label: m.label,
     revenue,
@@ -270,8 +355,7 @@ export async function getMonthlyComparisonReport(): Promise<MonthlyComparisonRep
   ]);
 
   const summarize = (profitRows: ProfitByProductRow[], cashouts: CashoutRow[]) => {
-    const revenue = profitRows.reduce((s, r) => s + r.sellSum, 0);
-    const grossProfit = profitRows.reduce((s, r) => s + r.profit, 0);
+    const { revenue, profit: grossProfit } = profitBreakdown(profitRows);
     const qtySold = profitRows.reduce((s, r) => s + Math.max(r.sellQuantity, 0), 0);
     let expenses = 0;
     let operatingExpenses = 0;
@@ -301,7 +385,7 @@ export async function getMonthlyComparisonReport(): Promise<MonthlyComparisonRep
 }
 
 export function getDashboardData(todayYmd: string, monthStartYmd: string): Promise<DashboardData> {
-  return cached(`dashboard:${todayYmd}:${monthStartYmd}`, () => getDashboardDataImpl(todayYmd, monthStartYmd));
+  return cached(`dashboard:v2:${todayYmd}:${monthStartYmd}`, () => getDashboardDataImpl(todayYmd, monthStartYmd));
 }
 
 async function getDashboardDataImpl(todayYmd: string, monthStartYmd: string): Promise<DashboardData> {
@@ -385,9 +469,7 @@ async function getDashboardDataImpl(todayYmd: string, monthStartYmd: string): Pr
 
   // P&L: derived from the profit-by-product report so revenue/cost/profit stay
   // internally consistent (report/dashboard/money's own figures can diverge slightly).
-  const plRevenue = profitRows.reduce((s, r) => s + r.sellSum, 0);
-  const monthCostSum = profitRows.reduce((s, r) => s + r.sellCostSum, 0);
-  const grossProfit = profitRows.reduce((s, r) => s + r.profit, 0);
+  const { revenue: plRevenue, cogs: monthCostSum, profit: grossProfit } = profitBreakdown(profitRows);
   const grossMargin = plRevenue > 0 ? grossProfit / plRevenue : 0;
   const netProfit = grossProfit - operatingExpensesSum;
   const netMargin = plRevenue > 0 ? netProfit / plRevenue : 0;
@@ -1397,7 +1479,7 @@ export interface NetProfitData {
 }
 
 export function getNetProfitData(from: string, to: string): Promise<NetProfitData> {
-  return cached(`net-profit:${from}:${to}`, () => getNetProfitDataImpl(from, to));
+  return cached(`net-profit:v2:${from}:${to}`, () => getNetProfitDataImpl(from, to));
 }
 
 async function getNetProfitDataImpl(from: string, to: string): Promise<NetProfitData> {
@@ -1411,9 +1493,7 @@ async function getNetProfitDataImpl(from: string, to: string): Promise<NetProfit
     getNetProfitBudgetAvg(),
   ]);
 
-  const revenue = profitRows.reduce((s, r) => s + r.sellSum, 0);
-  const cogs = profitRows.reduce((s, r) => s + r.sellCostSum, 0);
-  const grossProfit = profitRows.reduce((s, r) => s + r.profit, 0);
+  const { revenue, cogs, profit: grossProfit } = profitBreakdown(profitRows);
   const grossMargin = revenue > 0 ? grossProfit / revenue : 0;
 
   let opex = 0;
@@ -2421,8 +2501,11 @@ export async function getDormantDebtors3mo(): Promise<DebtorRow[]> {
 
 // ---------- month vs month sales report ----------
 
-/** "cur" = the running month (to date), "prev" = the last closed month. */
+/** "cur" = the running month (to date), "prev" = any closed month (vs the month before it). */
 export type MonthReportMode = "cur" | "prev";
+
+/** How many closed months back the monthly report lets you page. */
+export const MONTH_REPORT_MAX_BACK = 24;
 
 export interface MonthPeriod {
   label: string; // "YYYY-MM"
@@ -2433,6 +2516,8 @@ export interface MonthPeriod {
 }
 
 export interface MonthHeadline {
+  /** Step-by-step gross profit: sales, returns, cost, profit, plus items with no or too high a cost. */
+  pl: ProfitBreakdown;
   revenue: number;
   cogs: number;
   profit: number;
@@ -2590,6 +2675,10 @@ export interface AbcRow {
 
 export interface MonthReportData {
   mode: MonthReportMode;
+  /** The running month ("YYYY-MM"), so the view knows where paging forward stops. */
+  thisMonthLabel: string;
+  /** The oldest month the report pages back to. */
+  oldestMonthLabel: string;
   current: MonthPeriod;
   baseline: MonthPeriod;
   /** Full-month revenue of the baseline month, for context when the comparison is like-for-like (partial). */
@@ -2714,10 +2803,14 @@ function getRangeDailySales(start: string, end: string): Promise<number[]> {
 function getRangeMoneyIn(p: MonthPeriod): Promise<MoneyInRow[]> {
   const closed = p.end < todayYmd();
   const filter = dateRangeFilter(p.start, p.end);
+  // Money moved in from one of our own legal entities is a transfer between our accounts, not a
+  // customer paying (November 2026: 190M of the 3.05B "Приход" was such transfers).
   const trim = (rows: MoneyInRow[]) =>
-    rows.map((r) => ({ moment: r.moment, sum: r.sum, agent: r.agent ? { meta: { href: r.agent.meta.href } } : undefined }));
+    rows
+      .filter((r) => !r.agent?.meta.href.includes("/entity/organization/"))
+      .map((r) => ({ moment: r.moment, sum: r.sum, agent: r.agent ? { meta: { href: r.agent.meta.href } } : undefined }));
   return cached(
-    `money-in-range:${p.start}:${p.end}`,
+    `money-in-range:v2:${p.start}:${p.end}`,
     async () => {
       const [paymentins, cashins] = await Promise.all([
         fetchAllRows<MoneyInRow>("entity/paymentin", { filter }, 20000).catch(() => [] as MoneyInRow[]),
@@ -2741,9 +2834,10 @@ function aggregateProducts(rows: ProfitByProductRow[]): Map<string, ProductAgg> 
   for (const r of rows) {
     const name = r.assortment.name;
     const cur = m.get(name) ?? { qty: 0, revenue: 0, cost: 0, profit: 0 };
-    cur.qty += r.sellQuantity;
-    cur.revenue += r.sellSum;
-    cur.cost += r.sellCostSum;
+    // Net of returns, so the per-product changes add up to the headline revenue change.
+    cur.qty += r.sellQuantity - (r.returnQuantity ?? 0);
+    cur.revenue += r.sellSum - (r.returnSum ?? 0);
+    cur.cost += r.sellCostSum - (r.returnCostSum ?? 0);
     cur.profit += r.profit;
     m.set(name, cur);
   }
@@ -2767,17 +2861,17 @@ function aggregateCustomers(
 }
 
 function headline(profitRows: ProfitByProductRow[], sales: CustomerSales[], moneyIn: MoneyInRow[], customers: number): MonthHeadline {
-  const revenue = profitRows.reduce((s, r) => s + r.sellSum, 0);
-  const cogs = profitRows.reduce((s, r) => s + r.sellCostSum, 0);
-  const profit = profitRows.reduce((s, r) => s + r.profit, 0);
+  const pl = profitBreakdown(profitRows);
+  const { revenue, cogs, profit } = pl;
   const qty = profitRows.reduce((s, r) => s + Math.max(r.sellQuantity, 0), 0);
   const shipments = sales.reduce((s, r) => s + r.revenue, 0);
   const orders = sales.reduce((s, r) => s + r.orders, 0);
   return {
+    pl,
     revenue,
     cogs,
     profit,
-    margin: revenue > 0 ? profit / revenue : 0,
+    margin: pl.margin,
     orders,
     avgCheck: orders > 0 ? shipments / orders : 0,
     payments: moneyIn.reduce((s, p) => s + p.sum, 0),
@@ -3000,13 +3094,28 @@ function getFullPriceUnpaid(): Promise<Omit<FullPriceUnpaidRow, "customerName" |
   });
 }
 
-export function getMonthReport(mode: MonthReportMode): Promise<MonthReportData> {
-  return cached(`month-report:v3:${mode}:${todayYmd()}`, () => getMonthReportImpl(mode));
+/**
+ * Resolves the `?m=` query value to a month label: "prev" = last month, "YYYY-MM" within
+ * MONTH_REPORT_MAX_BACK closed months, anything else (or the future) = the running month.
+ */
+export function resolveReportMonth(m: string | undefined): string {
+  const thisLabel = lastMonths(1)[0].label;
+  if (m === "prev") return addMonths(thisLabel, -1).label;
+  if (!m || !/^\d{4}-(0[1-9]|1[0-2])$/.test(m) || m >= thisLabel) return thisLabel;
+  const oldest = addMonths(thisLabel, -MONTH_REPORT_MAX_BACK).label;
+  return m < oldest ? oldest : m;
 }
 
-async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportData> {
+/** The report for `month` ("YYYY-MM"); the running month by default. */
+export function getMonthReport(month?: string): Promise<MonthReportData> {
+  const label = resolveReportMonth(month);
+  return cached(`month-report:v6:${label}:${todayYmd()}`, () => getMonthReportImpl(label));
+}
+
+async function getMonthReportImpl(label: string): Promise<MonthReportData> {
   const today = todayYmd();
   const thisMonth = lastMonths(1)[0];
+  const mode: MonthReportMode = label === thisMonth.label ? "cur" : "prev";
 
   // "Bu oy": the running month to date vs the same days of last month (like-for-like),
   // so a half-finished month isn't compared against a whole one.
@@ -3029,11 +3138,11 @@ async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportDat
     };
     baselineFull = prevM;
   } else {
-    const prevM = addMonths(thisMonth.label, -1);
-    const prev2 = addMonths(thisMonth.label, -2);
-    current = { ...prevM, partial: false };
-    baseline = { ...prev2, partial: false };
-    baselineFull = prev2;
+    const target = addMonths(label, 0);
+    const before = addMonths(label, -1);
+    current = { ...target, partial: false };
+    baseline = { ...before, partial: false };
+    baselineFull = before;
   }
 
   // The REGULAR_MONTHS full months before the period, newest first, and weekly history before it.
@@ -3452,6 +3561,8 @@ async function getMonthReportImpl(mode: MonthReportMode): Promise<MonthReportDat
 
   return {
     mode,
+    thisMonthLabel: thisMonth.label,
+    oldestMonthLabel: addMonths(thisMonth.label, -MONTH_REPORT_MAX_BACK).label,
     current,
     baseline,
     baselineFullRevenue: prevCum[prevCum.length - 1] ?? 0,

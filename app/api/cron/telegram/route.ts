@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import {
   getRestockAlerts,
   getLowMarginSalesAlerts,
@@ -7,7 +7,11 @@ import {
   getYesterdaySoldNowOutOfStock,
   getMonthlyComparisonReport,
   getPurchasePriceRises,
+  getCompanyHealth,
+  getDebtsData,
+  getNetProfitData,
 } from "@/lib/reports";
+import { todayYmd, monthStartYmd, monthEndYmd } from "@/lib/tashkent";
 import { sendTelegramMessage } from "@/lib/telegram";
 import {
   formatLowMarginMessage,
@@ -21,7 +25,7 @@ import { isLastDayOfMonthTashkent } from "@/lib/tashkent";
 import { safeEqual } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // How far back to look for new sales on each "margin" run. Must be >= the cron
 // interval that hits ?type=margin, or a sale near a run boundary could be missed.
@@ -101,6 +105,18 @@ async function runMonthlyReport(): Promise<{ sent: boolean }> {
   return { sent: true };
 }
 
+async function warmCompanyPage() {
+  const today = todayYmd();
+  const from = monthStartYmd();
+  const results = await Promise.allSettled([
+    getCompanyHealth(today, from),
+    getDebtsData(),
+    getNetProfitData(from, monthEndYmd()),
+  ]);
+  const failed = results.filter((r) => r.status === "rejected").length;
+  if (failed) console.error(`[cron/warm] ${failed} company loaders failed`);
+}
+
 export async function GET(req: NextRequest) {
   if (!authorized(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -108,7 +124,14 @@ export async function GET(req: NextRequest) {
 
   const type = req.nextUrl.searchParams.get("type");
   try {
-    if (type === "stock") return NextResponse.json(await runStockCheck());
+    if (type === "stock") {
+      const result = await runStockCheck();
+      // Morning run: pre-load the company page's data into the shared cache so
+      // the first visit of the day doesn't wait minutes on MoySklad. (Hobby
+      // allows only 2 crons, so this rides on the stock job.)
+      after(() => warmCompanyPage());
+      return NextResponse.json(result);
+    }
     if (type === "margin") {
       const margin = await runMarginCheck();
       const monthly = await runMonthlyReport();

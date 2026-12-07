@@ -6,8 +6,10 @@ import { TopNav } from "@/components/TopNav";
 import { CacheWarmer } from "@/components/CacheWarmer";
 import { getCurrentUser } from "@/lib/session";
 
-// Cold report loads hit slow MoySklad endpoints; the Hobby default of 10s would cut them off.
-export const maxDuration = 60;
+// Cold report loads hit slow, rate-limited MoySklad endpoints. At 60s the
+// company/warehouse/dashboard pages were being killed by Vercel on a cold
+// cache ("This page couldn't load"); 300s is the Hobby (fluid compute) ceiling.
+export const maxDuration = 300;
 
 const inter = Inter({ subsets: ["latin", "cyrillic"], variable: "--font-inter" });
 

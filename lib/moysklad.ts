@@ -38,6 +38,10 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
   return run as Promise<T>;
 }
 
+const TRANSIENT_STATUSES = new Set([502, 503, 504]);
+const OUTAGE_RETRIES = 3;
+const OUTAGE_BACKOFF_MS = 1500;
+
 async function rawFetch(url: string): Promise<Response> {
   return fetch(url, {
     headers: {
@@ -57,11 +61,31 @@ async function request<T>(path: string, params: Record<string, string | number |
 
   return enqueue(async () => {
     let attempt = 0;
+    let outage = 0;
     for (;;) {
-      const res = await rawFetch(href);
+      let res: Response;
+      try {
+        res = await rawFetch(href);
+      } catch (err) {
+        // Network blip (connection reset, DNS): retry a couple of times like a 5xx.
+        if (outage < OUTAGE_RETRIES) {
+          outage += 1;
+          await new Promise((r) => setTimeout(r, OUTAGE_BACKOFF_MS * outage));
+          continue;
+        }
+        throw err;
+      }
       if (res.status === 429 && attempt < 4) {
         attempt += 1;
         await new Promise((r) => setTimeout(r, 400 * attempt));
+        continue;
+      }
+      // MoySklad answers 502/503/504 for short outages; one failed page used to
+      // take the whole report down with it. Reads are safe to repeat.
+      if (TRANSIENT_STATUSES.has(res.status) && outage < OUTAGE_RETRIES) {
+        outage += 1;
+        await res.body?.cancel().catch(() => {});
+        await new Promise((r) => setTimeout(r, OUTAGE_BACKOFF_MS * outage));
         continue;
       }
       if (!res.ok) {

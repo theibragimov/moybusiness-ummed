@@ -4,6 +4,11 @@ import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import {
   ArrowDownRight,
+  ChevronLeft,
+  ChevronRight,
+  Package,
+  Search,
+  X,
   ArrowUpRight,
   Banknote,
   Receipt,
@@ -20,6 +25,7 @@ import { formatMoney, formatNumber, formatPercent, fromMs } from "@/lib/format";
 import { Card } from "@/components/Card";
 import type { AbcGroup, AbcRow, LostStatus, MonthPeriod, MonthReportData, MoverRow } from "@/lib/reports";
 import { WhySection } from "./MonthlyWhy";
+import { ProfitBreakdownCard } from "./MonthlyProfitBreakdown";
 
 const PREVIEW_ROWS = 10;
 
@@ -30,6 +36,83 @@ function pct(cur: number, prev: number): number | null {
 
 function signed(text: string, v: number) {
   return v > 0 ? `+${text}` : text;
+}
+
+const CYR: Record<string, string> = {
+  а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "yo", ж: "j", з: "z", и: "i", й: "y", к: "k", л: "l", м: "m",
+  н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "x", ц: "ts", ч: "ch", ш: "sh", щ: "sh", ъ: "",
+  ы: "i", ь: "", э: "e", ю: "yu", я: "ya", ў: "o", қ: "k", ғ: "g", ҳ: "h",
+};
+
+/**
+ * Lower-case, Cyrillic transliterated to Latin and Uzbek/Russian spelling variants folded,
+ * so "odil", "Одил" and "ОДИЛ ФАРМ" all find each other.
+ */
+function normalizeSearch(text: string): string {
+  let out = "";
+  for (const ch of text.toLowerCase()) out += CYR[ch] ?? ch;
+  return out
+    .replace(/[ʻʼ'`’‘]/g, "")
+    .replace(/kh/g, "x")
+    .replace(/q/g, "k")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/** Every word of the query must appear somewhere in the name. */
+function makeMatcher(query: string): ((name: string) => boolean) | null {
+  const words = normalizeSearch(query).split(" ").filter(Boolean);
+  if (words.length === 0) return null;
+  return (name) => {
+    const n = normalizeSearch(name);
+    return words.every((w) => n.includes(w));
+  };
+}
+
+function filterBy<T>(rows: T[], match: ((name: string) => boolean) | null, name: (r: T) => string): T[] {
+  return match ? rows.filter((r) => match(name(r))) : rows;
+}
+
+function SearchField({
+  icon: Icon,
+  value,
+  onChange,
+  placeholder,
+}: {
+  icon: LucideIcon;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+}) {
+  const { t } = useLanguage();
+  return (
+    <label className="relative flex min-w-0 flex-1 items-center">
+      <Icon size={16} className="pointer-events-none absolute left-3 text-ink-400" />
+      <input
+        type="search"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={placeholder}
+        className="w-full min-w-0 rounded-full bg-surface py-2.5 pl-9 pr-9 text-sm text-ink-900 outline-none ring-brand-500 placeholder:text-ink-400 focus:bg-white focus:ring-2 [&::-webkit-search-cancel-button]:hidden"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange("")}
+          aria-label={t.monthly.clearSearch}
+          className="absolute right-2 flex h-6 w-6 items-center justify-center rounded-full text-ink-400 hover:bg-slate-200 hover:text-ink-900"
+        >
+          <X size={14} />
+        </button>
+      )}
+    </label>
+  );
+}
+
+/** "(found / total)" while a search is active, "(total)" otherwise. */
+function countLabel(shown: number, total: number, active: boolean) {
+  return active ? `(${shown} / ${total})` : `(${total})`;
 }
 
 function ChangeBadge({ value, invert = false, text }: { value: number | null; invert?: boolean; text?: string }) {
@@ -232,7 +315,17 @@ const ABC_TILE: Record<AbcGroup, string> = {
   C: "ring-slate-300 bg-slate-50",
 };
 
-function AbcCard({ title, rows, money }: { title: string; rows: AbcRow[]; money: (v: number) => string }) {
+function AbcCard({
+  title,
+  rows,
+  money,
+  match,
+}: {
+  title: string;
+  rows: AbcRow[];
+  money: (v: number) => string;
+  match: ((name: string) => boolean) | null;
+}) {
   const { t, locale } = useLanguage();
   const m = t.monthly;
   const [filter, setFilter] = useState<AbcGroup | "all">("all");
@@ -243,7 +336,7 @@ function AbcCard({ title, rows, money }: { title: string; rows: AbcRow[]; money:
     return { g, count: items.length, revenue, share: total > 0 ? revenue / total : 0 };
   });
   const label: Record<AbcGroup, string> = { A: m.abcGroupA, B: m.abcGroupB, C: m.abcGroupC };
-  const filtered = filter === "all" ? rows : rows.filter((r) => r.group === filter);
+  const filtered = filterBy(filter === "all" ? rows : rows.filter((r) => r.group === filter), match, (r) => r.name);
   return (
     <Card title={title}>
       <div className="mb-4 grid grid-cols-3 gap-2">
@@ -268,7 +361,7 @@ function AbcCard({ title, rows, money }: { title: string; rows: AbcRow[]; money:
       <DataTable
         key={filter}
         rows={filtered}
-        emptyText={t.common.noData}
+        emptyText={match ? m.notFound : t.common.noData}
         rowKey={(r, i) => r.name + i}
         rowTitle={(r) => r.name}
         rowClass={(r) => (r.group === "A" ? "bg-emerald-50/40" : "")}
@@ -297,6 +390,29 @@ const DEBT_CRITICAL_DAYS = 45;
 /** Units sold per month that make an out-of-stock item urgent / important (same pace as the bot's alerts). */
 const OOS_HIGH_QTY = 30;
 const OOS_MID_QTY = 10;
+
+/** "YYYY-MM" shifted by `delta` months. */
+function shiftMonth(label: string, delta: number): string {
+  const [y, mo] = label.split("-").map(Number);
+  const d = new Date(Date.UTC(y, mo - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function MonthArrow({ href, label, dir }: { href: string | null; label: string; dir: "prev" | "next" }) {
+  const Icon = dir === "prev" ? ChevronLeft : ChevronRight;
+  const cls = "flex h-9 w-9 items-center justify-center rounded-full transition-colors";
+  if (!href)
+    return (
+      <span aria-disabled="true" title={label} className={`${cls} cursor-not-allowed text-ink-400 opacity-40`}>
+        <Icon size={18} />
+      </span>
+    );
+  return (
+    <Link href={href} prefetch={false} aria-label={label} title={label} className={`${cls} text-ink-500 hover:bg-brand-50 hover:text-brand-500`}>
+      <Icon size={18} />
+    </Link>
+  );
+}
 
 export function MonthlyReportView({ data }: { data: MonthReportData }) {
   const { t, locale } = useLanguage();
@@ -408,18 +524,40 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
     },
   ];
 
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [productQuery, setProductQuery] = useState("");
+  const custMatch = makeMatcher(customerQuery);
+  const prodMatch = makeMatcher(productQuery);
+  const byName = <T extends { name: string }>(rows: T[], match: typeof custMatch) => filterBy(rows, match, (r) => r.name);
+  const lostCustomersF = byName(data.lostCustomers, custMatch);
+  const unpaidF = byName(data.unpaidCustomers, custMatch);
+  const lostProductsF = byName(data.lostProducts, prodMatch);
+  const oosF = byName(data.outOfStockSold, prodMatch);
+
   const changesHint = m.changesHint.replace("{from}", periodText(data.baseline));
   const changeSections = [
-    { key: "customers", title: m.changesCustomersTitle, fell: data.customerFallers, grew: data.customerGrowers },
-    { key: "products", title: m.changesProductsTitle, fell: data.productFallers, grew: data.productGrowers },
+    {
+      key: "customers",
+      title: m.changesCustomersTitle,
+      fell: byName(data.customerFallers, custMatch),
+      grew: byName(data.customerGrowers, custMatch),
+      active: !!custMatch,
+    },
+    {
+      key: "products",
+      title: m.changesProductsTitle,
+      fell: byName(data.productFallers, prodMatch),
+      grew: byName(data.productGrowers, prodMatch),
+      active: !!prodMatch,
+    },
   ];
 
   const debtGroups = (() => {
-    const critical = data.unpaidCustomers.filter(
+    const critical = unpaidF.filter(
       (r) => r.debt > 0 && (r.debt >= DEBT_CRITICAL || (r.daysSincePayment ?? 0) > DEBT_CRITICAL_DAYS)
     );
-    const warn = data.unpaidCustomers.filter((r) => r.debt > 0 && !critical.includes(r));
-    const none = data.unpaidCustomers.filter((r) => r.debt <= 0);
+    const warn = unpaidF.filter((r) => r.debt > 0 && !critical.includes(r));
+    const none = unpaidF.filter((r) => r.debt <= 0);
     return [
       {
         tone: "rose" as const,
@@ -437,19 +575,19 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
       tone: "rose" as const,
       title: m.oosHigh,
       note: m.oosHighNote.replace("{n}", String(OOS_HIGH_QTY)),
-      rows: data.outOfStockSold.filter((r) => r.prevQty >= OOS_HIGH_QTY),
+      rows: oosF.filter((r) => r.prevQty >= OOS_HIGH_QTY),
     },
     {
       tone: "amber" as const,
       title: m.oosMid,
       note: m.oosMidNote.replace("{min}", String(OOS_MID_QTY)).replace("{max}", String(OOS_HIGH_QTY - 1)),
-      rows: data.outOfStockSold.filter((r) => r.prevQty >= OOS_MID_QTY && r.prevQty < OOS_HIGH_QTY),
+      rows: oosF.filter((r) => r.prevQty >= OOS_MID_QTY && r.prevQty < OOS_HIGH_QTY),
     },
     {
       tone: "slate" as const,
       title: m.oosLow,
       note: m.oosLowNote.replace("{n}", String(OOS_MID_QTY)),
-      rows: data.outOfStockSold.filter((r) => r.prevQty < OOS_MID_QTY),
+      rows: oosF.filter((r) => r.prevQty < OOS_MID_QTY),
     },
   ];
 
@@ -458,13 +596,20 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
     { status: "rare", tone: "amber", title: m.lostRare, note: m.lostRareNote },
     { status: "notDue", tone: "slate", title: m.lostNotDue, note: m.lostNotDueNote },
     { status: "back", tone: "emerald", title: m.lostBack },
-  ].map((g) => ({ ...(g as { status: LostStatus; tone: Tone; title: string; note?: string }), rows: data.lostCustomers.filter((r) => r.status === g.status) }));
+  ].map((g) => ({ ...(g as { status: LostStatus; tone: Tone; title: string; note?: string }), rows: lostCustomersF.filter((r) => r.status === g.status) }));
 
   const chartData = data.daily.map((d) => ({
     day: d.day,
     cur: d.cur === null ? null : fromMs(d.cur),
     prev: d.prev === null ? null : fromMs(d.prev),
   }));
+
+  const lastMonthLabel = shiftMonth(data.thisMonthLabel, -1);
+  const olderLabel = shiftMonth(data.current.label, -1);
+  const newerLabel = shiftMonth(data.current.label, 1);
+  const olderHref = olderLabel >= data.oldestMonthLabel ? `/monthly?m=${olderLabel}` : null;
+  const newerHref =
+    data.current.label >= data.thisMonthLabel ? null : newerLabel === data.thisMonthLabel ? "/monthly" : `/monthly?m=${newerLabel}`;
 
   return (
     <div className="space-y-6">
@@ -474,24 +619,33 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
           <h1 className="text-2xl font-bold tracking-tight text-ink-900">{m.title}</h1>
           <p className="mt-1 text-sm text-ink-500">{m.subtitle}</p>
         </div>
-        <div className="flex gap-1 rounded-full bg-white p-1 shadow-card">
-          {(
-            [
-              { mode: "cur", label: m.thisMonth, href: "/monthly" },
-              { mode: "prev", label: m.lastMonth, href: "/monthly?m=prev" },
-            ] as const
-          ).map((o) => (
-            <Link
-              key={o.mode}
-              href={o.href}
-              prefetch={false}
-              className={`rounded-full px-4 py-2 text-sm font-medium transition-colors ${
-                data.mode === o.mode ? "bg-brand-500 text-white shadow-soft" : "text-ink-500 hover:text-ink-900"
-              }`}
-            >
-              {o.label}
-            </Link>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-full bg-white p-1 shadow-card">
+            <MonthArrow href={olderHref} label={m.olderMonth} dir="prev" />
+            <span className="min-w-[9rem] px-2 text-center text-sm font-semibold text-ink-900">
+              {monthName(data.current.label)}
+            </span>
+            <MonthArrow href={newerHref} label={m.newerMonth} dir="next" />
+          </div>
+          <div className="flex gap-1 rounded-full bg-white p-1 shadow-card">
+            {(
+              [
+                { key: data.thisMonthLabel, label: m.thisMonth, href: "/monthly" },
+                { key: lastMonthLabel, label: m.lastMonth, href: "/monthly?m=prev" },
+              ] as const
+            ).map((o) => (
+              <Link
+                key={o.key}
+                href={o.href}
+                prefetch={false}
+                className={`rounded-full px-4 py-2 text-sm font-medium transition-colors ${
+                  data.current.label === o.key ? "bg-brand-500 text-white shadow-soft" : "text-ink-500 hover:text-ink-900"
+                }`}
+              >
+                {o.label}
+              </Link>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -513,6 +667,13 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
           <KpiCard key={k.label} {...k} prevLabel={monthName(data.baseline.label)} />
         ))}
       </div>
+
+      <ProfitBreakdownCard
+        cur={data.cur.pl}
+        prev={data.prev.pl}
+        curLabel={periodText(data.current)}
+        prevLabel={periodText(data.baseline)}
+      />
 
       <Card title={m.trendTitle}>
         <ResponsiveContainer width="100%" height={260}>
@@ -540,6 +701,20 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
         </ResponsiveContainer>
       </Card>
 
+      {/* search: filters every customer table and every product table below */}
+      <div className="sticky top-3 z-20 rounded-3xl bg-white/95 p-3 shadow-card backdrop-blur">
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <SearchField icon={Users} value={customerQuery} onChange={setCustomerQuery} placeholder={m.searchCustomer} />
+          <SearchField icon={Package} value={productQuery} onChange={setProductQuery} placeholder={m.searchProduct} />
+        </div>
+        {(custMatch || prodMatch) && (
+          <p className="mt-2 flex items-center gap-1.5 px-2 text-xs text-ink-500">
+            <Search size={12} />
+            {m.searchActive}
+          </p>
+        )}
+      </div>
+
       {/* 2. what changed: customers and products, each on its own */}
       {changeSections.map((sec) => (
         <Card key={sec.key} title={sec.title}>
@@ -547,11 +722,11 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <div className="min-w-0">
               <h4 className="mb-2 text-sm font-semibold text-rose-600">{m.fell}</h4>
-              <DataTable rows={sec.fell} columns={moverColumns} emptyText={m.noDrop} rowKey={(r) => r.name} rowTitle={(r) => r.name} />
+              <DataTable rows={sec.fell} columns={moverColumns} emptyText={sec.active ? m.notFound : m.noDrop} rowKey={(r) => r.name} rowTitle={(r) => r.name} />
             </div>
             <div className="min-w-0">
               <h4 className="mb-2 text-sm font-semibold text-emerald-600">{m.grew}</h4>
-              <DataTable rows={sec.grew} columns={moverColumns} emptyText={m.noDrop} rowKey={(r) => r.name} rowTitle={(r) => r.name} />
+              <DataTable rows={sec.grew} columns={moverColumns} emptyText={sec.active ? m.notFound : m.noDrop} rowKey={(r) => r.name} rowTitle={(r) => r.name} />
             </div>
           </div>
         </Card>
@@ -569,14 +744,14 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
       />
 
       {/* 3b. customer lists to act on */}
-      <CustomerLists data={data} periodLabel={periodText(data.current)} />
+      <CustomerLists data={data} periodLabel={periodText(data.current)} match={custMatch} />
 
       {/* 4. last month but not this month */}
-      <Card title={`${m.lostCustomersTitle} (${data.lostCustomers.length})`}>
+      <Card title={`${m.lostCustomersTitle} ${countLabel(lostCustomersF.length, data.lostCustomers.length, !!custMatch)}`}>
         <p className="-mt-2 text-xs text-ink-400">{periodArrow}</p>
         <p className="mb-4 mt-1 text-sm text-ink-700">{m.lostHint}</p>
-        {data.lostCustomers.length === 0 ? (
-          <p className="py-6 text-center text-sm text-ink-400">{m.noneGood}</p>
+        {lostCustomersF.length === 0 ? (
+          <p className="py-6 text-center text-sm text-ink-400">{custMatch ? m.notFound : m.noneGood}</p>
         ) : (
           <div className="space-y-5">
             {lostGroups.map((g) => (
@@ -610,11 +785,11 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
       </Card>
 
       <div>
-        <Card title={`${m.lostProductsTitle} (${data.lostProducts.length})`}>
+        <Card title={`${m.lostProductsTitle} ${countLabel(lostProductsF.length, data.lostProducts.length, !!prodMatch)}`}>
           <p className="-mt-2 mb-3 text-xs text-ink-400">{periodArrow}</p>
           <DataTable
-            rows={data.lostProducts}
-            emptyText={m.noneGood}
+            rows={lostProductsF}
+            emptyText={prodMatch ? m.notFound : m.noneGood}
             rowKey={(r) => r.name}
             columns={[
               { header: m.name, render: (r) => r.name },
@@ -631,11 +806,11 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
       </div>
 
       {/* 5. stopped paying, grouped by what to do */}
-      <Card title={`${m.unpaidTitle} (${data.unpaidCustomers.length})`}>
+      <Card title={`${m.unpaidTitle} ${countLabel(unpaidF.length, data.unpaidCustomers.length, !!custMatch)}`}>
         <p className="-mt-2 text-xs text-ink-400">{periodArrow}</p>
         <p className="mb-4 mt-1 text-sm text-ink-700">{m.unpaidHint}</p>
-        {data.unpaidCustomers.length === 0 ? (
-          <p className="py-6 text-center text-sm text-ink-400">{m.noneGood}</p>
+        {unpaidF.length === 0 ? (
+          <p className="py-6 text-center text-sm text-ink-400">{custMatch ? m.notFound : m.noneGood}</p>
         ) : (
           <div className="space-y-5">
             {debtGroups.map((g) => (
@@ -691,11 +866,11 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
       </Card>
 
       {/* 6. sold before, out of stock now, grouped by urgency */}
-      <Card title={`${m.oosTitle} (${data.outOfStockSold.length})`}>
+      <Card title={`${m.oosTitle} ${countLabel(oosF.length, data.outOfStockSold.length, !!prodMatch)}`}>
         <p className="-mt-2 text-xs text-ink-400">{periodArrow}</p>
         <p className="mb-4 mt-1 text-sm text-ink-700">{m.oosHint}</p>
-        {data.outOfStockSold.length === 0 ? (
-          <p className="py-6 text-center text-sm text-ink-400">{m.noneGood}</p>
+        {oosF.length === 0 ? (
+          <p className="py-6 text-center text-sm text-ink-400">{prodMatch ? m.notFound : m.noneGood}</p>
         ) : (
           <div className="space-y-5">
             {oosGroups.map((g) => (
@@ -741,8 +916,8 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
         <h2 className="text-lg font-bold text-ink-900">{m.abcTitle}</h2>
         <p className="mb-3 mt-1 text-sm text-ink-500">{m.abcHint}</p>
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <AbcCard title={m.abcProducts} rows={data.abcProducts} money={money} />
-          <AbcCard title={m.abcCustomers} rows={data.abcCustomers} money={money} />
+          <AbcCard title={m.abcProducts} rows={data.abcProducts} money={money} match={prodMatch} />
+          <AbcCard title={m.abcCustomers} rows={data.abcCustomers} money={money} match={custMatch} />
         </div>
       </div>
     </div>
@@ -775,9 +950,25 @@ const LIST_TONE: Record<ListKey, { on: string; dot: string }> = {
 };
 
 /** The customer lists asked for most often, one tab each, with the rule behind each list spelled out. */
-function CustomerLists({ data, periodLabel }: { data: MonthReportData; periodLabel: string }) {
+function CustomerLists({
+  data: raw,
+  periodLabel,
+  match,
+}: {
+  data: MonthReportData;
+  periodLabel: string;
+  match: ((name: string) => boolean) | null;
+}) {
   const { t, locale } = useLanguage();
   const m = t.monthly;
+  const data = {
+    ...raw,
+    newCustomers: filterBy(raw.newCustomers, match, (x) => x.name),
+    reactivatedCustomers: filterBy(raw.reactivatedCustomers, match, (x) => x.name),
+    regularBuyersSkipped: filterBy(raw.regularBuyersSkipped, match, (x) => x.name),
+    regularPayersSkipped: filterBy(raw.regularPayersSkipped, match, (x) => x.name),
+    fullPriceUnpaid: filterBy(raw.fullPriceUnpaid, match, (x) => x.customerName),
+  };
   const [tab, setTab] = useState<ListKey>("fullPrice");
   const r = data.rules;
   const fmt = (v: number) => formatMoney(v, locale);
@@ -883,7 +1074,7 @@ function CustomerLists({ data, periodLabel }: { data: MonthReportData; periodLab
         {tab === "new" && (
           <DataTable
             rows={data.newCustomers}
-            emptyText={m.noneYet}
+            emptyText={match ? m.notFound : m.noneYet}
             rowKey={(x) => x.id}
             rowTitle={(x) => x.name}
             columns={[
@@ -900,7 +1091,7 @@ function CustomerLists({ data, periodLabel }: { data: MonthReportData; periodLab
         {tab === "reactivated" && (
           <DataTable
             rows={data.reactivatedCustomers}
-            emptyText={m.noneYet}
+            emptyText={match ? m.notFound : m.noneYet}
             rowKey={(x) => x.id}
             rowTitle={(x) => x.name}
             columns={[
@@ -921,7 +1112,7 @@ function CustomerLists({ data, periodLabel }: { data: MonthReportData; periodLab
         {tab === "regularBuy" && (
           <DataTable
             rows={data.regularBuyersSkipped}
-            emptyText={m.noneGood}
+            emptyText={match ? m.notFound : m.noneGood}
             rowKey={(x) => x.id}
             rowTitle={(x) => x.name}
             columns={[
@@ -944,7 +1135,7 @@ function CustomerLists({ data, periodLabel }: { data: MonthReportData; periodLab
         {tab === "regularPay" && (
           <DataTable
             rows={data.regularPayersSkipped}
-            emptyText={m.noneGood}
+            emptyText={match ? m.notFound : m.noneGood}
             rowKey={(x) => x.id}
             rowTitle={(x) => x.name}
             columns={[
@@ -960,7 +1151,7 @@ function CustomerLists({ data, periodLabel }: { data: MonthReportData; periodLab
         {tab === "fullPrice" && (
           <DataTable
             rows={data.fullPriceUnpaid}
-            emptyText={m.noneGood}
+            emptyText={match ? m.notFound : m.noneGood}
             rowKey={(x) => x.demandId}
             rowTitle={(x) => x.customerName}
             columns={[
