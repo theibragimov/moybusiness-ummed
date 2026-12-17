@@ -252,12 +252,27 @@ type MonthRange = { label: string; start: string; end: string };
  * next time) instead of resolving to [] — an empty result would be cached as
  * real data.
  */
+/** Keeps only the fields the reports read, so a busy month stays far below the 2 MB cache limit. */
+function trimProfitRows(rows: ProfitByProductRow[]): ProfitByProductRow[] {
+  return rows.map((r) => ({
+    assortment: { name: r.assortment.name, code: r.assortment.code },
+    sellQuantity: r.sellQuantity,
+    sellSum: r.sellSum,
+    sellCostSum: r.sellCostSum,
+    returnQuantity: r.returnQuantity,
+    returnSum: r.returnSum,
+    returnCostSum: r.returnCostSum,
+    profit: r.profit,
+    margin: r.margin,
+  }));
+}
+
 function getMonthProfitRowsStrict(m: MonthRange): Promise<ProfitByProductRow[]> {
   const fetchRows = () =>
     fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
       momentFrom: momentFrom(m.start),
       momentTo: momentTo(m.end),
-    });
+    }).then(trimProfitRows);
   return m.end < todayYmd()
     ? cachedStable(`profit-month:${m.label}`, fetchRows, CLOSED_MONTH_TTL_SECONDS)
     : cached(`profit-month:${m.label}`, fetchRows);
@@ -561,8 +576,12 @@ export interface StockSnapshotRow {
  * per cache warm-up, which was the main cause of slow first loads).
  */
 function getStockSnapshot(): Promise<StockSnapshotRow[]> {
-  return cached("stock-snapshot", () =>
-    fetchAllRows<StockSnapshotRow>("report/stock/all", {}, 5000).catch(() => [] as StockSnapshotRow[])
+  // Trimmed to the fields used: the raw rows (~2 KB each) were already 1.8 MB, right at the data
+  // cache's 2 MB per-entry limit. Over it, Vercel silently skips caching and every page re-fetches.
+  return cached("stock-snapshot:v2", () =>
+    fetchAllRows<StockSnapshotRow>("report/stock/all", {}, 5000)
+      .then((rows) => rows.map((r) => ({ name: r.name, stock: r.stock, inTransit: r.inTransit, price: r.price })))
+      .catch(() => [] as StockSnapshotRow[])
   );
 }
 
@@ -2733,11 +2752,13 @@ function addMonths(label: string, delta: number): { label: string; start: string
 /** Profit-by-product rows for any range; full calendar months reuse the shared month cache. */
 function getRangeProfitRows(p: MonthPeriod): Promise<ProfitByProductRow[]> {
   if (!p.partial) return getMonthProfitRows(p);
-  return cached(`profit-range:${p.start}:${p.end}`, () =>
+  return cached(`profit-range:v2:${p.start}:${p.end}`, () =>
     fetchAllRows<ProfitByProductRow>("report/profit/byvariant", {
       momentFrom: momentFrom(p.start),
       momentTo: momentTo(p.end),
-    }).catch(() => [] as ProfitByProductRow[])
+    })
+      .then(trimProfitRows)
+      .catch(() => [] as ProfitByProductRow[])
   );
 }
 

@@ -1,5 +1,5 @@
 import "server-only";
-import { unstable_cache, updateTag } from "next/cache";
+import { unstable_cache, updateTag, revalidateTag } from "next/cache";
 
 // MoySklad-backed report data is cached via Next's persistent Data Cache
 // (not a plain in-process Map) so it survives cold serverless invocations —
@@ -8,8 +8,18 @@ import { unstable_cache, updateTag } from "next/cache";
 // rate-limited MoySklad re-fetch (see lib/moysklad.ts's request queue) on
 // nearly every page load. Data Cache entries are shared across instances and
 // persist between requests, so navigation only pays that cost once per TTL.
+//
+// Data stays until someone presses "Yangilash" (or the morning cron renews it):
+// switching sections must never wait on MoySklad again just because 15 minutes
+// passed. Keys that include today's date still roll over each day.
 const CACHE_TAG = "moysklad";
-const REVALIDATE_SECONDS = 15 * 60;
+const REVALIDATE_SECONDS = 7 * 24 * 60 * 60;
+
+// In-flight loads in this server instance. Vercel (fluid compute) serves several
+// requests from one process: without this, a page asking for data the background
+// warm-up is already loading would queue a second, identical set of MoySklad
+// requests behind the first (lib/moysklad.ts serializes them) and hang.
+const inFlight = new Map<string, Promise<unknown>>();
 
 /**
  * Values passed through here must be JSON-serializable (the Data Cache
@@ -21,7 +31,12 @@ export function cached<T>(
   fn: () => Promise<T>,
   revalidateSeconds: number = REVALIDATE_SECONDS
 ): Promise<T> {
-  return unstable_cache(fn, [key], { revalidate: revalidateSeconds, tags: [CACHE_TAG] })();
+  const running = inFlight.get(key);
+  if (running) return running as Promise<T>;
+  const p = unstable_cache(fn, [key], { revalidate: revalidateSeconds, tags: [CACHE_TAG] })();
+  inFlight.set(key, p);
+  p.finally(() => inFlight.delete(key)).catch(() => {});
+  return p;
 }
 
 /**
@@ -34,5 +49,12 @@ export function cachedStable<T>(key: string, fn: () => Promise<T>, revalidateSec
 }
 
 export function bumpCacheEpoch() {
+  inFlight.clear();
   updateTag(CACHE_TAG); // server actions only — expires the entries immediately
+}
+
+/** Same as bumpCacheEpoch, for route handlers (the morning cron), where updateTag is not allowed. */
+export function expireCacheFromRoute() {
+  inFlight.clear();
+  revalidateTag(CACHE_TAG, { expire: 0 });
 }
