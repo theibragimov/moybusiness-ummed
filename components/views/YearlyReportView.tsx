@@ -16,6 +16,8 @@ type SortKey =
   | "shipped"
   | "onTime"
   | "onTimePct"
+  | "paidPct"
+  | "grade"
   | "late"
   | "paid"
   | "debt"
@@ -27,6 +29,52 @@ type SortKey =
 type SortDir = "asc" | "desc";
 type SegmentFilter = CounterpartySegment | "all";
 type DebtFilter = "all" | "debt" | "clean";
+/** Payment discipline: A best … D risky; N = nothing due yet in the period. */
+type Grade = "A" | "B" | "C" | "D" | "N";
+const GRADES: Grade[] = ["A", "B", "C", "D", "N"];
+const GRADE_RANK: Record<Grade, number> = { A: 4, B: 3, C: 2, D: 1, N: 0 };
+
+const GRADE_BADGE: Record<Grade, string> = {
+  A: "bg-emerald-500 text-white",
+  B: "bg-sky-500 text-white",
+  C: "bg-amber-500 text-white",
+  D: "bg-rose-500 text-white",
+  N: "bg-ink-200 text-ink-600",
+};
+const GRADE_ROW: Record<Grade, string> = {
+  A: "bg-emerald-50/60 hover:bg-emerald-50",
+  B: "bg-sky-50/60 hover:bg-sky-50",
+  C: "bg-amber-50/60 hover:bg-amber-50",
+  D: "bg-rose-50/70 hover:bg-rose-50",
+  N: "hover:bg-surface/60",
+};
+const GRADE_CARD: Record<Grade, string> = {
+  A: "border-emerald-400 bg-emerald-50",
+  B: "border-sky-400 bg-sky-50",
+  C: "border-amber-400 bg-amber-50",
+  D: "border-rose-400 bg-rose-50",
+  N: "border-ink-200 bg-surface",
+};
+
+/**
+ * Grade = what share of the goods taken in the period is paid for:
+ *  A — 95% or more, B — 80–95%, C — 60–80%, D — under 60%.
+ */
+function gradeOf(shipped: number, paid: number): Grade {
+  if (shipped <= 0) return "N";
+  const p = paid / shipped;
+  return p >= 0.95 ? "A" : p >= 0.8 ? "B" : p >= 0.6 ? "C" : "D";
+}
+
+/** Unpaid goods older than this many days count as overdue. */
+const OVERDUE_DAYS = 30;
+
+function paidTone(p: number): string {
+  return p >= 0.95 ? "bg-emerald-500" : p >= 0.8 ? "bg-lime-500" : p >= 0.6 ? "bg-amber-500" : "bg-rose-500";
+}
+function paidText(p: number): string {
+  return p >= 0.95 ? "text-emerald-700" : p >= 0.8 ? "text-lime-700" : p >= 0.6 ? "text-amber-700" : "text-rose-700";
+}
 
 interface Row {
   idx: number;
@@ -37,6 +85,10 @@ interface Row {
   shipped: number;
   onTime: number;
   onTimePct: number;
+  paidPct: number;
+  grade: Grade;
+  dueShipped: number;
+  dueOnTime: number;
   late: number;
   paid: number;
   debt: number;
@@ -114,7 +166,7 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
   const lastMonth = Math.min(11, new Date(Date.UTC(data.year, 0, 1) + (data.daysElapsed - 1) * 86_400_000).getUTCMonth());
   const [fromMonth, setFromMonth] = useState(0);
   const [toMonth, setToMonth] = useState(lastMonth);
-  const [deadline, setDeadline] = useState(30);
+  const deadline = OVERDUE_DAYS;
   const [segment, setSegment] = useState<SegmentFilter>("customer");
   const [status, setStatus] = useState("");
   const [debtFilter, setDebtFilter] = useState<DebtFilter>("all");
@@ -123,6 +175,7 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [limit, setLimit] = useState(100);
   const [open, setOpen] = useState<number | null>(null);
+  const [gradeFilter, setGradeFilter] = useState<Grade | "all">("all");
 
   const money = (v: number) => formatMoney(v, locale);
   const statuses = useMemo(
@@ -131,7 +184,7 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
   );
 
   const todayDay = data.daysElapsed - 1;
-  const rows = useMemo<Row[]>(() => {
+  const allRows = useMemo<Row[]>(() => {
     const fromDay = monthStartDay(data.year, fromMonth);
     const toDay = monthStartDay(data.year, toMonth + 1) - 1;
     const byAgent = new Map<number, Row & { daySum: number; dayWeight: number }>();
@@ -148,6 +201,10 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
           shipped: 0,
           onTime: 0,
           onTimePct: 0,
+          paidPct: 0,
+          grade: "N",
+          dueShipped: 0,
+          dueOnTime: 0,
           late: 0,
           paid: 0,
           debt: 0,
@@ -183,7 +240,11 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
       r.late += paid - onTime;
       const due = net - paid;
       r.debt += due;
-      if (due > 0 && todayDay - day > deadline) r.overdue += due;
+      if (todayDay - day > deadline) {
+        r.dueShipped += net;
+        r.dueOnTime += onTime;
+        if (due > 0) r.overdue += due;
+      }
       for (const [after, s] of events) {
         r.daySum += after * s;
         r.dayWeight += s;
@@ -211,11 +272,32 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
       if (debtFilter === "debt" && r.debt <= 100) continue;
       if (debtFilter === "clean" && r.debt > 100) continue;
       r.onTimePct = r.shipped > 0 ? r.onTime / r.shipped : 0;
+      r.paidPct = r.shipped > 0 ? r.paid / r.shipped : 0;
+      r.grade = gradeOf(r.shipped, r.paid);
       r.avgDays = r.dayWeight > 0 ? r.daySum / r.dayWeight : null;
       list.push(r);
     }
+    return list;
+  }, [data, fromMonth, toMonth, deadline, segment, status, debtFilter, query, todayDay]);
+
+  const gradeSummary = useMemo(() => {
+    const out = Object.fromEntries(GRADES.map((g) => [g, { count: 0, shipped: 0, debt: 0 }])) as Record<
+      Grade,
+      { count: number; shipped: number; debt: number }
+    >;
+    for (const r of allRows) {
+      out[r.grade].count += 1;
+      out[r.grade].shipped += r.shipped;
+      out[r.grade].debt += r.debt;
+    }
+    return out;
+  }, [allRows]);
+
+  const rows = useMemo<Row[]>(() => {
+    const list = gradeFilter === "all" ? [...allRows] : allRows.filter((r) => r.grade === gradeFilter);
     const mul = sortDir === "asc" ? 1 : -1;
     return list.sort((a, b) => {
+      if (sortKey === "grade") return (GRADE_RANK[a.grade] - GRADE_RANK[b.grade]) * mul || b.shipped - a.shipped;
       if (sortKey === "name") return a.name.localeCompare(b.name) * mul;
       if (sortKey === "avgDays") {
         const av = a.avgDays ?? (sortDir === "asc" ? Infinity : -Infinity);
@@ -224,7 +306,7 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
       }
       return (a[sortKey] - b[sortKey]) * mul || b.shipped - a.shipped;
     });
-  }, [data, fromMonth, toMonth, deadline, segment, status, debtFilter, query, sortKey, sortDir, todayDay]);
+  }, [allRows, gradeFilter, sortKey, sortDir]);
 
   const totals = useMemo(() => {
     const s = { shipped: 0, onTime: 0, late: 0, paid: 0, debt: 0, overdue: 0, shipments: 0, payCount: 0, payIn: 0 };
@@ -242,11 +324,14 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
     return s;
   }, [rows]);
 
+  const allRowsShipped = useMemo(() => allRows.reduce((t, r) => t + r.shipped, 0), [allRows]);
+  const totalsAll = { shipped: allRowsShipped };
+
   const onSort = (k: SortKey) => {
     if (k === sortKey) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     else {
       setSortKey(k);
-      setSortDir(k === "name" ? "asc" : "desc");
+      setSortDir(k === "name" || k === "grade" ? "asc" : "desc");
     }
   };
 
@@ -259,10 +344,9 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
       y.colName,
       y.colStatus,
       y.colShipments,
+      y.colGrade,
       y.colShipped,
-      y.colOnTime,
-      y.colOnTimePct,
-      y.colLate,
+      y.colPaidPct,
       y.colPaid,
       y.colDebt,
       y.colOverdue,
@@ -279,10 +363,9 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
         `"${r.name.replace(/"/g, '""')}"`,
         `"${r.stateName}"`,
         r.shipments,
+        r.grade === "N" ? "" : r.grade,
         num(r.shipped),
-        num(r.onTime),
-        (r.onTimePct * 100).toFixed(0),
-        num(r.late),
+        (r.paidPct * 100).toFixed(0),
         num(r.paid),
         num(r.debt),
         num(r.overdue),
@@ -327,7 +410,7 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
 
       {/* filters */}
       <Card>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-3">
           <label className="space-y-1 text-xs text-ink-500">
             <span>{y.period}</span>
             <div className="flex items-center gap-1">
@@ -346,29 +429,6 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
                   </option>
                 ))}
               </select>
-            </div>
-          </label>
-          <label className="space-y-1 text-xs text-ink-500">
-            <span>{y.deadline}</span>
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                min={0}
-                max={365}
-                value={deadline}
-                onChange={(e) => setDeadline(Math.max(0, Math.min(365, Number(e.target.value) || 0)))}
-                className={`${selectCls} w-20 bg-surface shadow-none`}
-              />
-              <span className="mr-1">{y.days}</span>
-              {DEADLINE_PRESETS.map((d) => (
-                <button
-                  key={d}
-                  onClick={() => setDeadline(d)}
-                  className={`rounded-full px-2 py-1 text-xs ${deadline === d ? "bg-brand-500 text-white" : "bg-surface text-ink-500 hover:text-ink-900"}`}
-                >
-                  {d}
-                </button>
-              ))}
             </div>
           </label>
           <label className="space-y-1 text-xs text-ink-500">
@@ -399,20 +459,18 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
             </select>
           </label>
         </div>
-        <p className="mt-3 text-xs text-ink-400">{y.deadlineNote.replace("{n}", String(deadline))}</p>
       </Card>
 
       {/* totals */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Stat label={y.statCounterparties} value={formatNumber(rows.length, locale)} sub={`${formatNumber(totals.shipments, locale)} ${y.shipmentsWord}`} />
         <Stat label={y.colShipped} value={formatCompactMoney(totals.shipped, locale)} sub={t.common.sum} />
         <Stat
-          label={y.colOnTime}
-          value={totals.shipped > 0 ? pct(totals.onTime / totals.shipped) : "—"}
-          sub={formatCompactMoney(totals.onTime, locale)}
+          label={y.colPaid}
+          value={totals.shipped > 0 ? pct(totals.paid / totals.shipped) : "—"}
+          sub={formatCompactMoney(totals.paid, locale)}
           tone="good"
         />
-        <Stat label={y.colLate} value={formatCompactMoney(totals.late, locale)} sub={totals.shipped > 0 ? pct(totals.late / totals.shipped) : undefined} />
         <Stat
           label={y.colDebt}
           value={formatCompactMoney(totals.debt, locale)}
@@ -421,6 +479,44 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
         />
         <Stat label={y.colPayIn} value={formatCompactMoney(totals.payIn, locale)} sub={`${formatNumber(totals.payCount, locale)} ${y.paymentsWord}`} />
       </div>
+
+      {/* payment grades */}
+      <Card title={y.gradesTitle}>
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          <button
+            onClick={() => setGradeFilter("all")}
+            className={`rounded-2xl border-2 p-3 text-left transition ${gradeFilter === "all" ? "border-brand-500 bg-brand-50" : "border-transparent bg-surface hover:border-ink-200"}`}
+          >
+            <p className="text-xs font-semibold text-ink-700">{t.common.all}</p>
+            <p className="mt-1 text-lg font-bold text-ink-900">{formatNumber(allRows.length, locale)}</p>
+            <p className="text-[11px] text-ink-400">{formatCompactMoney(totalsAll.shipped, locale)}</p>
+          </button>
+          {GRADES.map((g) => {
+            const gs = gradeSummary[g];
+            const active = gradeFilter === g;
+            return (
+              <button
+                key={g}
+                onClick={() => setGradeFilter(active ? "all" : g)}
+                className={`rounded-2xl border-2 p-3 text-left transition ${active ? GRADE_CARD[g] : "border-transparent bg-surface hover:border-ink-200"}`}
+                title={y.gradeHint[g]}
+              >
+                <div className="flex items-center gap-2">
+                  <span className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${GRADE_BADGE[g]}`}>{g === "N" ? "—" : g}</span>
+                  <span className="text-xs font-semibold text-ink-700">{y.gradeName[g]}</span>
+                </div>
+                <p className="mt-1 text-lg font-bold text-ink-900">{formatNumber(gs.count, locale)}</p>
+                <p className="text-[11px] text-ink-400">
+                  {formatCompactMoney(gs.shipped, locale)}
+                  {allRowsShipped > 0 && ` · ${pct(gs.shipped / allRowsShipped)}`}
+                </p>
+                {gs.debt > 100 && <p className="text-[11px] text-rose-500">{y.colDebt}: {formatCompactMoney(gs.debt, locale)}</p>}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-3 text-xs text-ink-400">{y.gradeNote}</p>
+      </Card>
 
       {/* table */}
       <Card
@@ -447,16 +543,18 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
             setSortDir(d as SortDir);
           }} className={`${selectCls} bg-surface shadow-none`}>
             <option value="shipped:desc">{y.quickTopBuyers}</option>
+            <option value="grade:desc">{y.quickBestGrade}</option>
+            <option value="grade:asc">{y.quickWorstGrade}</option>
+            <option value="paidPct:asc">{y.quickLowPaidPct}</option>
             <option value="shipped:asc">{y.quickLowBuyers}</option>
-            <option value="onTimePct:desc">{y.quickBestPayers}</option>
-            <option value="onTimePct:asc">{y.quickWorstPayers}</option>
+            <option value="paidPct:desc">{y.quickBestPayers}</option>
             <option value="debt:desc">{y.quickTopDebt}</option>
             <option value="shipments:desc">{y.quickMostShipments}</option>
             <option value="payCount:desc">{y.quickMostPayments}</option>
             <option value="avgDays:desc">{y.quickSlowest}</option>
             {/* keeps the select in sync when a column header sets some other order */}
             {![
-              "shipped:desc", "shipped:asc", "onTimePct:desc", "onTimePct:asc", "debt:desc", "shipments:desc", "payCount:desc", "avgDays:desc",
+              "shipped:desc", "grade:desc", "grade:asc", "paidPct:asc", "shipped:asc", "paidPct:desc", "debt:desc", "shipments:desc", "payCount:desc", "avgDays:desc",
             ].includes(`${sortKey}:${sortDir}`) && <option value={`${sortKey}:${sortDir}`}>{y.customSort}</option>}
           </select>
           <button
@@ -470,16 +568,15 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1200px] text-sm">
+          <table className="w-full min-w-[1150px] text-sm">
             <thead>
               <tr className="text-xs uppercase tracking-wide text-ink-400">
                 <th className="px-2 pb-2 text-left font-medium">#</th>
+                <SortHeader label={y.colGrade} k="grade" align="left" sortKey={sortKey} sortDir={sortDir} onSort={onSort} hint={y.gradeNote} />
                 <SortHeader label={y.colName} k="name" align="left" sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
                 <SortHeader label={y.colShipments} k="shipments" sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
                 <SortHeader label={y.colShipped} k="shipped" sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
-                <SortHeader label={y.colOnTime} k="onTime" sortKey={sortKey} sortDir={sortDir} onSort={onSort} hint={y.deadlineNote.replace("{n}", String(deadline))} />
-                <SortHeader label="%" k="onTimePct" sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
-                <SortHeader label={y.colLate} k="late" sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
+                <SortHeader label={y.colPaidPct} k="paidPct" sortKey={sortKey} sortDir={sortDir} onSort={onSort} hint={y.paidPctHint} />
                 <SortHeader label={y.colPaid} k="paid" sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
                 <SortHeader label={y.colDebt} k="debt" sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
                 <SortHeader label={y.colPayCount} k="payCount" sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
@@ -491,11 +588,15 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
             </thead>
             <tbody className="divide-y divide-surface">
               {rows.slice(0, limit).map((r, i) => {
-                const pctTone = r.onTimePct >= 0.8 ? "bg-emerald-500" : r.onTimePct >= 0.5 ? "bg-amber-500" : "bg-rose-500";
                 return (
                   <Fragment key={r.id}>
-                    <tr className="cursor-pointer hover:bg-surface/60" onClick={() => setOpen(open === r.idx ? null : r.idx)}>
+                    <tr className={`cursor-pointer ${GRADE_ROW[r.grade]}`} onClick={() => setOpen(open === r.idx ? null : r.idx)}>
                       <td className="px-2 py-2.5 text-ink-400">{i + 1}</td>
+                      <td className="px-2 py-2.5" title={y.gradeHint[r.grade]}>
+                        <span className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold ${GRADE_BADGE[r.grade]}`}>
+                          {r.grade === "N" ? "—" : r.grade}
+                        </span>
+                      </td>
                       <td className="max-w-[260px] px-2 py-2.5">
                         <div className="flex items-center gap-1">
                           <ChevronRight size={14} className={`shrink-0 text-ink-300 transition-transform ${open === r.idx ? "rotate-90" : ""}`} />
@@ -507,16 +608,14 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
                       </td>
                       <td className="px-2 py-2.5 text-right text-ink-700">{r.shipments}</td>
                       <td className="px-2 py-2.5 text-right font-semibold text-ink-900">{money(r.shipped)}</td>
-                      <td className="px-2 py-2.5 text-right text-emerald-600">{money(r.onTime)}</td>
                       <td className="px-2 py-2.5 text-right">
-                        <div className="ml-auto flex w-20 items-center justify-end gap-1.5">
-                          <div className="h-1.5 w-10 overflow-hidden rounded-full bg-surface">
-                            <div className={`h-full ${pctTone}`} style={{ width: `${Math.round(r.onTimePct * 100)}%` }} />
+                        <div className="ml-auto flex w-24 items-center justify-end gap-1.5">
+                          <div className="h-2 w-12 overflow-hidden rounded-full bg-white ring-1 ring-ink-100">
+                            <div className={`h-full ${paidTone(r.paidPct)}`} style={{ width: `${Math.min(100, Math.round(r.paidPct * 100))}%` }} />
                           </div>
-                          <span className="text-xs font-semibold text-ink-700">{pct(r.onTimePct)}</span>
+                          <span className={`text-xs font-bold ${paidText(r.paidPct)}`}>{pct(r.paidPct)}</span>
                         </div>
                       </td>
-                      <td className="px-2 py-2.5 text-right text-amber-600">{r.late > 0 ? money(r.late) : "—"}</td>
                       <td className="px-2 py-2.5 text-right text-ink-700">{money(r.paid)}</td>
                       <td className="px-2 py-2.5 text-right">
                         {r.debt > 100 ? (
@@ -543,7 +642,7 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
                     {open === r.idx && (
                       <tr className="bg-surface/50">
                         <td />
-                        <td colSpan={13} className="px-2 py-3">
+                        <td colSpan={12} className="px-2 py-3">
                           <div className="overflow-x-auto">
                             <table className="text-xs">
                               <thead>
