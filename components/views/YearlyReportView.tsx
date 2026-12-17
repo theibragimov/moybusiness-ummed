@@ -2,7 +2,21 @@
 
 import { Fragment, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Search, ChevronUp, ChevronDown, Download, ChevronRight } from "lucide-react";
+import {
+  Search,
+  ChevronUp,
+  ChevronDown,
+  Download,
+  ChevronRight,
+  ShoppingCart,
+  Wallet,
+  Scale,
+  CalendarDays,
+  Users,
+  Tag,
+  AlertCircle,
+  RotateCcw,
+} from "lucide-react";
 import { useLanguage } from "@/lib/i18n/context";
 import { formatMoney, formatCompactMoney, formatNumber } from "@/lib/format";
 import { Card } from "@/components/Card";
@@ -156,6 +170,25 @@ function Stat({ label, value, sub, tone = "ink" }: { label: string; value: strin
 }
 
 const selectCls = "rounded-full bg-white px-3 py-2 text-sm text-ink-900 shadow-card outline-none";
+const pillSelect = "cursor-pointer rounded-full bg-white px-3 py-1.5 text-sm font-medium text-ink-900 shadow-soft outline-none";
+
+function Segmented({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: [string, string][] }) {
+  return (
+    <div className="inline-flex flex-wrap gap-1 rounded-full bg-surface p-1">
+      {options.map(([v, label]) => (
+        <button
+          key={v}
+          onClick={() => onChange(v)}
+          className={`rounded-full px-3 py-1.5 text-sm font-medium transition ${
+            value === v ? "bg-white text-brand-600 shadow-soft" : "text-ink-500 hover:text-ink-900"
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export function YearlyReportView({ data, years }: { data: YearlyReportData; years: number[] }) {
   const { t, locale } = useLanguage();
@@ -324,6 +357,43 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
     return s;
   }, [rows]);
 
+  // Whole company for the chosen months, before segment/status/debt/search filters. Money in
+  // counts only payments from counterparties, so transfers between our own accounts
+  // ("перемещение", from one of our organizations) are left out.
+  const grand = useMemo(() => {
+    const fromDay = monthStartDay(data.year, fromMonth);
+    const toDay = monthStartDay(data.year, toMonth + 1) - 1;
+    const g = { sales: 0, shipments: 0, moneyIn: 0, payments: 0 };
+    for (const [, day, sum, , ret] of data.demands) {
+      if (day < fromDay || day > toDay) continue;
+      g.sales += Math.max(0, sum - ret);
+      g.shipments += 1;
+    }
+    for (const [, day, sum] of data.payments) {
+      if (day < fromDay || day > toDay) continue;
+      g.moneyIn += sum;
+      g.payments += 1;
+    }
+    return g;
+  }, [data, fromMonth, toMonth]);
+
+  const quickRanges = [
+    { label: y.wholeYear, from: 0, to: lastMonth },
+    ...[0, 1, 2, 3]
+      .filter((q) => q * 3 <= lastMonth)
+      .map((q) => ({ label: `${q + 1}-${y.quarterShort}`, from: q * 3, to: Math.min(q * 3 + 2, lastMonth) })),
+  ];
+  const filtersChanged =
+    fromMonth !== 0 || toMonth !== lastMonth || segment !== "customer" || status !== "" || debtFilter !== "all" || gradeFilter !== "all";
+  const resetFilters = () => {
+    setFromMonth(0);
+    setToMonth(lastMonth);
+    setSegment("customer");
+    setStatus("");
+    setDebtFilter("all");
+    setGradeFilter("all");
+  };
+
   const allRowsShipped = useMemo(() => allRows.reduce((t, r) => t + r.shipped, 0), [allRows]);
   const totalsAll = { shipped: allRowsShipped };
 
@@ -408,63 +478,148 @@ export function YearlyReportView({ data, years }: { data: YearlyReportData; year
         </div>
       </div>
 
+      {/* company-wide totals for the chosen months, before any filter */}
+      <div className="grid gap-3 md:grid-cols-3">
+        <div className="rounded-3xl bg-gradient-to-br from-brand-500 to-brand-600 p-5 text-white shadow-card">
+          <div className="flex items-center gap-2 text-sm text-white/80">
+            <ShoppingCart size={16} /> {y.grandSales}
+          </div>
+          <p className="mt-2 text-3xl font-bold">{formatCompactMoney(grand.sales, locale)}</p>
+          <p className="mt-1 text-xs text-white/70">
+            {money(grand.sales)} {t.common.sum} · {formatNumber(grand.shipments, locale)} {y.shipmentsWord}
+          </p>
+        </div>
+        <div className="rounded-3xl bg-gradient-to-br from-emerald-500 to-emerald-600 p-5 text-white shadow-card">
+          <div className="flex items-center gap-2 text-sm text-white/80">
+            <Wallet size={16} /> {y.grandMoneyIn}
+          </div>
+          <p className="mt-2 text-3xl font-bold">{formatCompactMoney(grand.moneyIn, locale)}</p>
+          <p className="mt-1 text-xs text-white/70">
+            {money(grand.moneyIn)} {t.common.sum} · {formatNumber(grand.payments, locale)} {y.paymentsWord}
+          </p>
+        </div>
+        <div className="rounded-3xl bg-white p-5 shadow-card">
+          <div className="flex items-center gap-2 text-sm text-ink-500">
+            <Scale size={16} /> {y.grandGap}
+          </div>
+          <p className={`mt-2 text-3xl font-bold ${grand.sales - grand.moneyIn > 0 ? "text-rose-600" : "text-emerald-600"}`}>
+            {formatCompactMoney(grand.sales - grand.moneyIn, locale)}
+          </p>
+          <p className="mt-1 text-xs text-ink-400">
+            {grand.sales > 0 ? `${y.grandCollected}: ${pct(grand.moneyIn / grand.sales)}` : "—"}
+          </p>
+        </div>
+      </div>
+      <p className="-mt-2 px-2 text-xs text-ink-400">{y.grandNote}</p>
+
       {/* filters */}
       <Card>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="space-y-1 text-xs text-ink-500">
-            <span>{y.period}</span>
-            <div className="flex items-center gap-1">
-              <select value={fromMonth} onChange={(e) => setFromMonth(Math.min(Number(e.target.value), toMonth))} className={`${selectCls} w-full bg-surface shadow-none`}>
-                {monthNames.map((m, i) => (
-                  <option key={i} value={i}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-              <span>—</span>
-              <select value={toMonth} onChange={(e) => setToMonth(Math.max(Number(e.target.value), fromMonth))} className={`${selectCls} w-full bg-surface shadow-none`}>
-                {monthNames.map((m, i) => (
-                  <option key={i} value={i}>
-                    {m}
-                  </option>
-                ))}
-              </select>
+        <div className="flex flex-col gap-4 lg:flex-row lg:flex-wrap lg:items-end">
+          <div>
+            <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ink-500">
+              <CalendarDays size={14} /> {y.period}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 rounded-full bg-surface p-1">
+                <select value={fromMonth} onChange={(e) => setFromMonth(Math.min(Number(e.target.value), toMonth))} className={pillSelect}>
+                  {monthNames.map((m, i) => (
+                    <option key={i} value={i}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-ink-300">→</span>
+                <select value={toMonth} onChange={(e) => setToMonth(Math.max(Number(e.target.value), fromMonth))} className={pillSelect}>
+                  {monthNames.map((m, i) => (
+                    <option key={i} value={i}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex gap-1">
+                {quickRanges.map((q) => {
+                  const active = fromMonth === q.from && toMonth === q.to;
+                  return (
+                    <button
+                      key={q.label}
+                      onClick={() => {
+                        setFromMonth(q.from);
+                        setToMonth(q.to);
+                      }}
+                      className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${active ? "bg-brand-500 text-white shadow-soft" : "bg-surface text-ink-500 hover:text-ink-900"}`}
+                    >
+                      {q.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </label>
-          <label className="space-y-1 text-xs text-ink-500">
-            <span>{y.segment}</span>
-            <div className="flex gap-1">
-              <select value={segment} onChange={(e) => setSegment(e.target.value as SegmentFilter)} className={`${selectCls} w-full bg-surface shadow-none`}>
-                <option value="customer">{y.segCustomers}</option>
-                <option value="supplier">{y.segSuppliers}</option>
-                <option value="employee">{y.segEmployees}</option>
-                <option value="all">{t.common.all}</option>
-              </select>
-              <select value={status} onChange={(e) => setStatus(e.target.value)} className={`${selectCls} w-full bg-surface shadow-none`}>
+          </div>
+
+          <div>
+            <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ink-500">
+              <Users size={14} /> {y.segment}
+            </p>
+            <Segmented
+              value={segment}
+              onChange={(v) => setSegment(v as SegmentFilter)}
+              options={[
+                ["customer", y.segCustomers],
+                ["supplier", y.segSuppliers],
+                ["employee", y.segEmployees],
+                ["all", t.common.all],
+              ]}
+            />
+          </div>
+
+          <div>
+            <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ink-500">
+              <Tag size={14} /> {y.statusLabel}
+            </p>
+            <div className="inline-flex rounded-full bg-surface p-1">
+              <select value={status} onChange={(e) => setStatus(e.target.value)} className={pillSelect}>
                 <option value="">{y.allStatuses}</option>
-                {statuses.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
+                {statuses.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
                   </option>
                 ))}
               </select>
             </div>
-          </label>
-          <label className="space-y-1 text-xs text-ink-500">
-            <span>{y.debtFilter}</span>
-            <select value={debtFilter} onChange={(e) => setDebtFilter(e.target.value as DebtFilter)} className={`${selectCls} w-full bg-surface shadow-none`}>
-              <option value="all">{t.common.all}</option>
-              <option value="debt">{y.onlyDebtors}</option>
-              <option value="clean">{y.onlyClean}</option>
-            </select>
-          </label>
+          </div>
+
+          <div>
+            <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ink-500">
+              <AlertCircle size={14} /> {y.debtFilter}
+            </p>
+            <Segmented
+              value={debtFilter}
+              onChange={(v) => setDebtFilter(v as DebtFilter)}
+              options={[
+                ["all", t.common.all],
+                ["debt", y.onlyDebtors],
+                ["clean", y.onlyClean],
+              ]}
+            />
+          </div>
+
+          {filtersChanged && (
+            <button
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 self-start rounded-full px-3 py-2 text-xs font-medium text-ink-500 hover:bg-surface hover:text-ink-900 lg:self-end"
+            >
+              <RotateCcw size={13} /> {y.resetFilters}
+            </button>
+          )}
         </div>
       </Card>
 
-      {/* totals */}
+      {/* totals for the filtered counterparties */}
+      <p className="-mb-2 px-2 text-xs font-semibold uppercase tracking-wide text-ink-400">{y.filteredTitle}</p>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Stat label={y.statCounterparties} value={formatNumber(rows.length, locale)} sub={`${formatNumber(totals.shipments, locale)} ${y.shipmentsWord}`} />
-        <Stat label={y.colShipped} value={formatCompactMoney(totals.shipped, locale)} sub={t.common.sum} />
+        <Stat label={y.colShipped} value={formatCompactMoney(totals.shipped, locale)} sub={grand.sales > 0 ? `${y.shareOfAll}: ${pct(totals.shipped / grand.sales)}` : undefined} />
         <Stat
           label={y.colPaid}
           value={totals.shipped > 0 ? pct(totals.paid / totals.shipped) : "—"}
