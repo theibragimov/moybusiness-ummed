@@ -22,7 +22,7 @@ import {
   buildPriceRisePage,
 } from "@/lib/alertMessages";
 import { isLastDayOfMonthTashkent } from "@/lib/tashkent";
-import { safeEqual } from "@/lib/auth";
+import { safeEqual, pingSupabase } from "@/lib/auth";
 import { expireCacheFromRoute } from "@/lib/cache";
 import { warmSections } from "@/lib/warm";
 
@@ -125,6 +125,8 @@ export async function GET(req: NextRequest) {
   }
 
   const type = req.nextUrl.searchParams.get("type");
+  // Both daily crons keep the Supabase project awake (see pingSupabase).
+  await pingSupabase().catch((err) => console.error("[cron] supabase ping failed", err));
   try {
     if (type === "stock") {
       // Morning run: report data is kept until "Yangilash" is pressed, so renew it
