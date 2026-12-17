@@ -34,6 +34,11 @@ const securityHeaders = [
 
 const nextConfig = {
   poweredByHeader: false,
+  experimental: {
+    // Keep sections already opened in this browser tab for 30 minutes: going back to
+    // one shows it at once, without asking the server again. "Yangilash" clears it.
+    staleTimes: { dynamic: 1800 },
+  },
   images: {
     // Only local images (/logo.png) are used. No remote hosts = the image optimizer
     // can't be used to fetch arbitrary outside URLs.

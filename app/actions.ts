@@ -5,20 +5,10 @@ import { bumpCacheEpoch } from "@/lib/cache";
 import {
   searchProducts,
   getProductForecast,
-  getAnalyticsData,
-  getExpensesData,
-  getCounterparties,
-  getWarehouseData,
-  getSuppliers,
-  getCompanyHealth,
-  getDebtsData,
-  getNetProfitData,
-  getCustomerAbc,
-  getMonthReport,
   getDashboardMonthPL,
   DASHBOARD_TREND_MONTHS,
 } from "@/lib/reports";
-import { todayYmd, monthStartYmd, monthEndYmd } from "@/lib/tashkent";
+import { warmSections } from "@/lib/warm";
 import { requireUser } from "@/lib/session";
 
 export async function refreshAllData() {
@@ -29,27 +19,14 @@ export async function refreshAllData() {
 
 /**
  * Pre-populates the cache for every other section right after the dashboard
- * loads, so navigating to them is instant. Requests still go out one at a
- * time (see lib/moysklad.ts's queue), so this just uses idle time productively
- * instead of racing the user's own navigation.
+ * loads (and after "Yangilash"), so switching sections is instant until the
+ * next refresh. Sections load one after another, in menu order: MoySklad
+ * requests are serialized anyway, so this way each section becomes ready as
+ * early as possible instead of all of them finishing together at the end.
  */
 export async function warmAllData() {
   await requireUser();
-  const today = todayYmd();
-  const from = monthStartYmd();
-  const to = monthEndYmd();
-  await Promise.allSettled([
-    getAnalyticsData(from, to),
-    getExpensesData(from, to),
-    getCounterparties(),
-    getWarehouseData(),
-    getSuppliers(),
-    getCompanyHealth(today, from),
-    getDebtsData(),
-    getNetProfitData(from, to),
-    getCustomerAbc(from, to),
-    getMonthReport(),
-  ]);
+  await warmSections();
 }
 
 export async function getDashboardMonthPLAction(index: number) {

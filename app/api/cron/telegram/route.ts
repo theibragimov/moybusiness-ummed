@@ -12,7 +12,7 @@ import {
   getNetProfitData,
 } from "@/lib/reports";
 import { todayYmd, monthStartYmd, monthEndYmd } from "@/lib/tashkent";
-import { sendTelegramMessage } from "@/lib/telegram";
+import { sendTelegramMessage, TELEGRAM_PAUSED } from "@/lib/telegram";
 import {
   formatLowMarginMessage,
   buildRestockPage,
@@ -22,7 +22,9 @@ import {
   buildPriceRisePage,
 } from "@/lib/alertMessages";
 import { isLastDayOfMonthTashkent } from "@/lib/tashkent";
-import { safeEqual } from "@/lib/auth";
+import { safeEqual, pingSupabase } from "@/lib/auth";
+import { expireCacheFromRoute } from "@/lib/cache";
+import { warmSections } from "@/lib/warm";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -123,13 +125,31 @@ export async function GET(req: NextRequest) {
   }
 
   const type = req.nextUrl.searchParams.get("type");
+  // Both daily crons keep the Supabase project awake (see pingSupabase).
+  await pingSupabase().catch((err) => console.error("[cron] supabase ping failed", err));
+  // Telegram bot paused: no alerts. The morning run still renews and pre-loads the site's data.
+  if (TELEGRAM_PAUSED) {
+    if (type === "stock") {
+      expireCacheFromRoute();
+      after(async () => {
+        await warmCompanyPage();
+        await warmSections();
+      });
+    }
+    return NextResponse.json({ paused: true });
+  }
   try {
     if (type === "stock") {
+      // Morning run: report data is kept until "Yangilash" is pressed, so renew it
+      // once a day here — the stock alerts need today's stock, not yesterday's.
+      expireCacheFromRoute();
       const result = await runStockCheck();
-      // Morning run: pre-load the company page's data into the shared cache so
-      // the first visit of the day doesn't wait minutes on MoySklad. (Hobby
-      // allows only 2 crons, so this rides on the stock job.)
-      after(() => warmCompanyPage());
+      // Then pre-load every section so the first visits of the day are instant.
+      // (Hobby allows only 2 crons, so this rides on the stock job.)
+      after(async () => {
+        await warmCompanyPage();
+        await warmSections();
+      });
       return NextResponse.json(result);
     }
     if (type === "margin") {

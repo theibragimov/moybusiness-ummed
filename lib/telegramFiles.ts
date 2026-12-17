@@ -1,6 +1,8 @@
 import "server-only";
+import { TELEGRAM_PAUSED } from "./telegram";
 
 function token(): string {
+  if (TELEGRAM_PAUSED) throw new Error("Telegram bot is paused");
   const t = process.env.TELEGRAM_BOT_TOKEN;
   if (!t) throw new Error("TELEGRAM_BOT_TOKEN is not set");
   return t;

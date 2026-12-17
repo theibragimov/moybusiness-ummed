@@ -28,6 +28,7 @@ import {
   PURCHASE_PLAN_BUTTON_LABEL,
   MAIN_KEYBOARD,
   type InlineKeyboard,
+  TELEGRAM_PAUSED,
 } from "@/lib/telegram";
 import {
   buildOosPage,
@@ -242,6 +243,8 @@ export async function POST(req: NextRequest) {
   if (!authorized(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
+  // Bot paused: accept the update (so Telegram doesn't keep retrying it) and do nothing.
+  if (TELEGRAM_PAUSED) return NextResponse.json({ ok: true, paused: true });
 
   const update = (await req.json().catch(() => null)) as TelegramUpdate | null;
 

@@ -162,6 +162,19 @@ export async function fetchUserByUsername(username: string): Promise<AppUserRow 
   return rows[0] ?? null;
 }
 
+/**
+ * One tiny read so Supabase sees activity every day. A free project is paused after a week
+ * without requests, and the main admin's logins never touch the database, so on days only
+ * the admin uses the site it would otherwise go quiet (and then nobody else can log in).
+ */
+export async function pingSupabase(): Promise<void> {
+  const res = await fetch(`${process.env.SUPABASE_URL}/rest/v1/app_users?select=id&limit=1`, {
+    headers: supabaseHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Supabase ping: ${res.status}`);
+}
+
 // Middleware re-checks database users at most every 30s per instance.
 const STATUS_TTL_MS = 30_000;
 const statusCache = new Map<string, { ok: boolean; at: number }>();
