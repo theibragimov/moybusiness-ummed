@@ -1,10 +1,18 @@
 import "server-only";
 
 const API_BASE = "https://api.telegram.org";
+
+/**
+ * The Telegram bot is switched off while it is being reworked: no scheduled alerts, no
+ * MoySklad-triggered alerts, no replies to messages or buttons. Set back to false to turn it on.
+ */
+export const TELEGRAM_PAUSED = true;
 // Telegram caps a single message at 4096 chars; stay under that with margin for entities.
 const MAX_MESSAGE_LEN = 3800;
 
 function token(): string {
+  // Backstop: nothing may reach Telegram while the bot is paused.
+  if (TELEGRAM_PAUSED) throw new Error("Telegram bot is paused");
   const t = process.env.TELEGRAM_BOT_TOKEN;
   if (!t) throw new Error("TELEGRAM_BOT_TOKEN is not set");
   return t;

@@ -12,7 +12,7 @@ import {
   getNetProfitData,
 } from "@/lib/reports";
 import { todayYmd, monthStartYmd, monthEndYmd } from "@/lib/tashkent";
-import { sendTelegramMessage } from "@/lib/telegram";
+import { sendTelegramMessage, TELEGRAM_PAUSED } from "@/lib/telegram";
 import {
   formatLowMarginMessage,
   buildRestockPage,
@@ -127,6 +127,17 @@ export async function GET(req: NextRequest) {
   const type = req.nextUrl.searchParams.get("type");
   // Both daily crons keep the Supabase project awake (see pingSupabase).
   await pingSupabase().catch((err) => console.error("[cron] supabase ping failed", err));
+  // Telegram bot paused: no alerts. The morning run still renews and pre-loads the site's data.
+  if (TELEGRAM_PAUSED) {
+    if (type === "stock") {
+      expireCacheFromRoute();
+      after(async () => {
+        await warmCompanyPage();
+        await warmSections();
+      });
+    }
+    return NextResponse.json({ paused: true });
+  }
   try {
     if (type === "stock") {
       // Morning run: report data is kept until "Yangilash" is pressed, so renew it

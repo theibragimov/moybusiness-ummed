@@ -5,7 +5,7 @@ import {
   getOutOfStockRecentSellers,
   getJustSoldOutProducts,
 } from "@/lib/reports";
-import { sendTelegramMessage, escapeHtml } from "@/lib/telegram";
+import { sendTelegramMessage, escapeHtml, TELEGRAM_PAUSED } from "@/lib/telegram";
 import { formatLowMarginMessage, buildOosPage } from "@/lib/alertMessages";
 import { formatNumber } from "@/lib/format";
 import { todayYmd } from "@/lib/tashkent";
@@ -45,6 +45,8 @@ export async function POST(req: NextRequest) {
   // it as a "something changed" trigger and re-check live state ourselves,
   // so there's nothing to parse from it.
   await req.text().catch(() => "");
+  // Telegram bot paused: MoySklad changes trigger no alerts.
+  if (TELEGRAM_PAUSED) return NextResponse.json({ ok: true, paused: true });
 
   const today = todayYmd();
   try {
