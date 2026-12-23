@@ -2668,10 +2668,18 @@ export interface UnpaidCustomerRow {
   prevPaid: number;
   debt: number;
   lastDemandDate: string | null;
-  /** Latest incoming payment in the comparison period (there is none in the current one, by definition). */
+  /** Latest incoming payment. */
   lastPaymentDate: string | null;
   /** Whole days from that payment to today. */
   daysSincePayment: number | null;
+  /** Date of the oldest shipment the current debt still comes from (see debtAgeOf); null = no debt. */
+  debtSince: string | null;
+  /** Whole days from debtSince to today: how long the debt has really been standing. */
+  debtDays: number | null;
+  /** The debt is older than the shipment history we read, so debtDays is a minimum. */
+  debtOlder: boolean;
+  /** Part of the debt from shipments more than DEBT_FRESH_DAYS old. */
+  overdue: number;
 }
 
 export interface OutOfStockSoldRow {
@@ -3018,6 +3026,50 @@ function getMonthDemandsLight(m: { label: string; start: string; end: string }):
   );
 }
 
+/** Debt from shipments up to this many days old is a normal running balance, not overdue. */
+export const DEBT_FRESH_DAYS = 30;
+/** Months of shipments read to date a debt. */
+const DEBT_HISTORY_MONTHS = 12;
+
+export interface DebtAge {
+  since: string;
+  days: number;
+  older: boolean;
+  overdue: number;
+}
+
+/**
+ * Dates a customer's balance: payments settle the oldest shipments first, so what is still owed
+ * comes from the newest ones. Walks back from the latest shipment (`shipments` newest first)
+ * until the debt is covered. The time since the last payment says nothing about this: someone
+ * who paid 30 days ago and took goods yesterday owes for yesterday.
+ *
+ * A leftover of under 1% of the debt (at most 100 000 so'm) on an old shipment does not make
+ * the whole debt old.
+ */
+function debtAgeOf(debt: number, shipments: LightDemand[], today: string, historyStart: string): DebtAge | null {
+  if (debt <= 0) return null;
+  const dust = Math.min(debt * 0.01, 100_000 * 100);
+  let left = debt;
+  let since: string | null = null;
+  let overdue = 0;
+  for (const d of shipments) {
+    if (left <= 0 || (since !== null && left <= dust)) break;
+    const date = dayOf(d.moment);
+    const part = Math.min(left, d.sum);
+    if (part <= 0) continue;
+    if (daysBetween(date, today) > DEBT_FRESH_DAYS) overdue += part;
+    since = date;
+    left -= part;
+  }
+  const older = since === null || left > dust;
+  if (older) {
+    overdue += left;
+    since = historyStart;
+  }
+  return { since: since!, days: Math.max(0, daysBetween(since!, today)), older, overdue };
+}
+
 interface AssortmentPriceRow {
   id: string;
   salePrices?: { value: number; priceType: { name: string } }[];
@@ -3130,7 +3182,7 @@ export function resolveReportMonth(m: string | undefined): string {
 /** The report for `month` ("YYYY-MM"); the running month by default. */
 export function getMonthReport(month?: string): Promise<MonthReportData> {
   const label = resolveReportMonth(month);
-  return cached(`month-report:v6:${label}:${todayYmd()}`, () => getMonthReportImpl(label));
+  return cached(`month-report:v7:${label}:${todayYmd()}`, () => getMonthReportImpl(label));
 }
 
 async function getMonthReportImpl(label: string): Promise<MonthReportData> {
@@ -3191,6 +3243,10 @@ async function getMonthReportImpl(label: string): Promise<MonthReportData> {
   const weekSales = await Promise.all(weeks.map((w) => getRangeCustomerSales({ label: "", ...w, partial: true })));
   const priorMoney = await Promise.all(priorMonths.slice(0, REGULAR_MONTHS).map((p) => getRangeMoneyIn(p)));
   const fullPriceRaw = await getFullPriceUnpaid().catch(() => []);
+  const debtMonths = lastMonths(DEBT_HISTORY_MONTHS);
+  const debtShipments = (await Promise.all(debtMonths.map((p) => getMonthDemandsLight(p)))).flat();
+  // For a past month, customers may have paid since: look up their real last payment.
+  const recentPaid: Record<string, string> = mode === "prev" ? await getRecentPaymentDates(90).catch(() => ({})) : {};
 
   const balanceById = new Map(counterparties.map((c) => [c.id, c]));
   const salesNames = new Map([...prevSales, ...curSales].map((r) => [r.id, r.name]));
@@ -3416,37 +3472,55 @@ async function getMonthReportImpl(label: string): Promise<MonthReportData> {
     .sort((a, b) => b.prevRevenue - a.prevRevenue);
 
   // ----- paid last month, not this month -----
-  const lastPaidAt = new Map<string, string>();
-  const paidBy = (rows: MoneyInRow[], trackLast = false) => {
-    const m = new Map<string, number>();
+  const paidBy = (rows: MoneyInRow[]) => {
+    const m = new Map<string, { sum: number; last: string }>();
     for (const p of rows) {
       const href = p.agent?.meta.href;
       if (!href) continue;
       const id = idFromHref(href);
       const seg = segmentOf(id);
       if (seg === "supplier" || seg === "employee") continue;
-      m.set(id, (m.get(id) ?? 0) + p.sum);
-      if (trackLast && p.moment > (lastPaidAt.get(id) ?? "")) lastPaidAt.set(id, p.moment);
+      const v = m.get(id) ?? { sum: 0, last: "" };
+      v.sum += p.sum;
+      if (p.moment > v.last) v.last = p.moment;
+      m.set(id, v);
     }
     return m;
   };
   const curPaid = paidBy(curMoney);
-  const prevPaid = paidBy(prevMoney, true);
-  const todayMs = Date.parse(`${today}T00:00:00Z`);
+  // The whole previous month, not the like-for-like days: a payment on the 28th is still a payment.
+  const prevPaid = paidBy(priorMoney[0]);
+
+  const shipmentsOf = new Map<string, LightDemand[]>();
+  for (const d of [...debtShipments].sort((x, y) => (x.moment < y.moment ? 1 : -1))) {
+    const list = shipmentsOf.get(d.agentId);
+    if (list) list.push(d);
+    else shipmentsOf.set(d.agentId, [d]);
+  }
+  const debtHistoryStart = debtMonths.map((p) => p.start).sort()[0];
+
   const unpaidCustomers: UnpaidCustomerRow[] = [...prevPaid.entries()]
-    .filter(([id, sum]) => sum > 0 && !curPaid.has(id))
-    .map(([id, sum]) => ({
-      id,
-      name: nameOfCustomer(id),
-      prevPaid: sum,
-      debt: debtOf(id),
-      lastDemandDate: balanceById.get(id)?.lastDemandDate ?? null,
-      lastPaymentDate: lastPaidAt.get(id) ?? null,
-      daysSincePayment: lastPaidAt.has(id)
-        ? Math.max(0, Math.round((todayMs - Date.parse(`${dayOf(lastPaidAt.get(id)!)}T00:00:00Z`)) / 86_400_000))
-        : null,
-    }))
-    .sort((a, b) => b.debt - a.debt || b.prevPaid - a.prevPaid);
+    .filter(([id, v]) => v.sum > 0 && !curPaid.has(id))
+    .map(([id, v]) => {
+      const recent = recentPaid[id] ?? "";
+      const lastPaymentDate = recent > v.last ? recent : v.last;
+      const debt = debtOf(id);
+      const age = debtAgeOf(debt, shipmentsOf.get(id) ?? [], today, debtHistoryStart);
+      return {
+        id,
+        name: nameOfCustomer(id),
+        prevPaid: v.sum,
+        debt,
+        lastDemandDate: balanceById.get(id)?.lastDemandDate ?? null,
+        lastPaymentDate,
+        daysSincePayment: Math.max(0, daysBetween(dayOf(lastPaymentDate), today)),
+        debtSince: age?.since ?? null,
+        debtDays: age?.days ?? null,
+        debtOlder: age?.older ?? false,
+        overdue: age?.overdue ?? 0,
+      };
+    })
+    .sort((a, b) => b.overdue - a.overdue || b.debt - a.debt || b.prevPaid - a.prevPaid);
 
   // ----- sold in the baseline month, out of stock now -----
   const outOfStockSold: OutOfStockSoldRow[] = [...prevProducts.entries()]
@@ -3479,7 +3553,7 @@ async function getMonthReportImpl(label: string): Promise<MonthReportData> {
       firstDate: dayOf(balanceById.get(id)!.firstDemandDate!),
       revenue: v.revenue,
       orders: v.orders,
-      paid: curPaid.get(id) ?? 0,
+      paid: curPaid.get(id)?.sum ?? 0,
       debt: debtOf(id),
     }))
     .sort((a, b) => b.revenue - a.revenue);
