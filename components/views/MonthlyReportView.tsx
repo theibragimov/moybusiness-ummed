@@ -387,6 +387,10 @@ function AbcCard({
 /** A debt of 20 mln so'm or more (MoySklad stores sums ×100), or no payment for this many days, is urgent. */
 const DEBT_CRITICAL = 20_000_000 * 100;
 const DEBT_CRITICAL_DAYS = 45;
+/** Leftovers below this are rounding, not a debt worth a call. */
+const DEBT_TRIVIAL = 10_000 * 100;
+/** Same as DEBT_FRESH_DAYS in lib/reports.ts (server-only, so it can't be imported here). */
+const DEBT_FRESH_DAYS = 30;
 /** Units sold per month that make an out-of-stock item urgent / important (same pace as the bot's alerts). */
 const OOS_HIGH_QTY = 30;
 const OOS_MID_QTY = 10;
@@ -553,20 +557,39 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
   ];
 
   const debtGroups = (() => {
-    const critical = unpaidF.filter(
-      (r) => r.debt > 0 && (r.debt >= DEBT_CRITICAL || (r.daysSincePayment ?? 0) > DEBT_CRITICAL_DAYS)
-    );
-    const warn = unpaidF.filter((r) => r.debt > 0 && !critical.includes(r));
-    const none = unpaidF.filter((r) => r.debt <= 0);
+    // By how long the debt has been standing, not by the last payment: goods taken yesterday
+    // on a running account are not a late debt.
+    const owing = unpaidF.filter((r) => r.debt >= DEBT_TRIVIAL);
+    const isCritical = (r: (typeof owing)[number]) => (r.debtDays ?? 0) > DEBT_CRITICAL_DAYS || r.overdue >= DEBT_CRITICAL;
+    const isFresh = (r: (typeof owing)[number]) => (r.debtDays ?? 0) <= DEBT_FRESH_DAYS;
     return [
       {
         tone: "rose" as const,
         title: m.debtCritical,
-        note: m.debtCriticalNote.replace("{amount}", money(DEBT_CRITICAL)).replace("{days}", String(DEBT_CRITICAL_DAYS)),
-        rows: critical,
+        note: m.debtCriticalNote
+          .replace("{amount}", money(DEBT_CRITICAL))
+          .replace("{days}", String(DEBT_CRITICAL_DAYS))
+          .replace("{fresh}", String(DEBT_FRESH_DAYS)),
+        rows: owing.filter(isCritical),
       },
-      { tone: "amber" as const, title: m.debtWarn, rows: warn },
-      { tone: "slate" as const, title: m.debtNone, rows: none },
+      {
+        tone: "amber" as const,
+        title: m.debtWarn,
+        note: m.debtWarnNote.replace("{from}", String(DEBT_FRESH_DAYS + 1)).replace("{to}", String(DEBT_CRITICAL_DAYS)),
+        rows: owing.filter((r) => !isCritical(r) && !isFresh(r)),
+      },
+      {
+        tone: "emerald" as const,
+        title: m.debtFresh,
+        note: m.debtFreshNote.replace("{days}", String(DEBT_FRESH_DAYS)),
+        rows: owing.filter((r) => !isCritical(r) && isFresh(r)),
+      },
+      {
+        tone: "slate" as const,
+        title: m.debtNone,
+        note: m.debtNoneNote.replace("{amount}", money(DEBT_TRIVIAL)),
+        rows: unpaidF.filter((r) => r.debt < DEBT_TRIVIAL),
+      },
     ];
   })();
 
@@ -807,8 +830,7 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
 
       {/* 5. stopped paying, grouped by what to do */}
       <Card title={`${m.unpaidTitle} ${countLabel(unpaidF.length, data.unpaidCustomers.length, !!custMatch)}`}>
-        <p className="-mt-2 text-xs text-ink-400">{periodArrow}</p>
-        <p className="mb-4 mt-1 text-sm text-ink-700">{m.unpaidHint}</p>
+        <p className="-mt-2 mb-4 text-sm text-ink-700">{m.unpaidHint}</p>
         {unpaidF.length === 0 ? (
           <p className="py-6 text-center text-sm text-ink-400">{custMatch ? m.notFound : m.noneGood}</p>
         ) : (
@@ -828,12 +850,46 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
                       right: true,
                       render: (r) =>
                         r.debt > 0 ? (
-                          <span className={`font-bold ${g.tone === "rose" ? "text-rose-600" : "text-amber-600"}`}>
+                          <span className={`font-bold ${g.tone === "rose" ? "text-rose-600" : g.tone === "amber" ? "text-amber-600" : g.tone === "emerald" ? "text-ink-900" : "text-ink-400"}`}>
                             {formatMoney(r.debt, locale)}
                           </span>
                         ) : (
                           "—"
                         ),
+                    },
+                    {
+                      header: m.debtAge,
+                      right: true,
+                      render: (r) =>
+                        r.debtSince && r.debt >= DEBT_TRIVIAL ? (
+                          <span className="inline-flex flex-col items-end max-sm:items-start">
+                            <span
+                              className={
+                                (r.debtDays ?? 0) > DEBT_CRITICAL_DAYS
+                                  ? "font-semibold text-rose-600"
+                                  : (r.debtDays ?? 0) > DEBT_FRESH_DAYS
+                                    ? "font-semibold text-amber-600"
+                                    : ""
+                              }
+                            >
+                              {(r.debtOlder ? m.debtAgeOver : m.debtAgeDays).replace("{n}", String(r.debtDays ?? 0))}
+                            </span>
+                            {r.overdue > 0 && (
+                              <span className="text-xs text-ink-400">
+                                {m.debtOverduePart
+                                  .replace("{days}", String(DEBT_FRESH_DAYS))
+                                  .replace("{amount}", formatMoney(r.overdue, locale))}
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      header: m.lastPurchase,
+                      right: true,
+                      render: (r) => (r.lastDemandDate ? r.lastDemandDate.slice(0, 10) : "—"),
                     },
                     { header: `${m.prevPaid}, ${m.amountSum}`, right: true, render: (r) => formatMoney(r.prevPaid, locale) },
                     {
@@ -844,11 +900,7 @@ export function MonthlyReportView({ data }: { data: MonthReportData }) {
                           <span className="inline-flex flex-col items-end max-sm:items-start">
                             <span>{r.lastPaymentDate.slice(0, 10)}</span>
                             {r.daysSincePayment !== null && (
-                              <span
-                                className={`text-xs ${
-                                  r.daysSincePayment > DEBT_CRITICAL_DAYS ? "font-semibold text-rose-600" : "text-ink-400"
-                                }`}
-                              >
+                              <span className="text-xs text-ink-400">
                                 {m.daysAgo.replace("{n}", String(r.daysSincePayment))}
                               </span>
                             )}
